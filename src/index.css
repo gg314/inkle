@@ -3,17 +3,17 @@
 @plugin "tailwindcss-animate";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant tall (@media (min-height: 640px));
+/* A phone on its side */
+@custom-variant short (@media (max-height: 479px) and (min-width: 600px));
 
 @theme {
-  --font-family-sans: "Plus Jakarta Sans", Inter, system-ui, sans-serif;
-  --font-family-display: "DM Serif Display", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", Inter, system-ui, sans-serif;
+  --font-display: "DM Serif Display", Georgia, serif;
 
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
   --radius-sm: calc(var(--radius) - 4px);
-
-  --animate-accordion-down: accordion-down 200ms ease-out;
-  --animate-accordion-up: accordion-up 200ms ease-out;
 
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));
@@ -70,7 +70,7 @@
 
 @layer utilities {
   :root {
-    font-family: var(--font-family-sans);
+    font-family: var(--font-sans);
     line-height: 1.5;
     font-weight: 400;
 
@@ -80,25 +80,10 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
-  a {
-    font-weight: 500;
-    color: #646cff;
-    text-decoration: inherit;
-  }
-  a:hover {
-    color: #535bf2;
-  }
-
   body {
     margin: 0;
-    display: flex;
     min-width: 320px;
     min-height: 100vh;
-  }
-
-  h1 {
-    font-size: 3.2em;
-    line-height: 1.1;
   }
 }
 
@@ -115,7 +100,7 @@
     --secondary: 210 40% 96.1%;
     --secondary-foreground: 222.2 47.4% 11.2%;
     --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
+    --muted-foreground: 215.4 18% 38%;
     --accent: 210 40% 96.1%;
     --accent-foreground: 222.2 47.4% 11.2%;
     --destructive: 0 84.2% 60.2%;
@@ -165,22 +150,65 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* Full lines, but no single word left alone on the last one where the
+     browser can help it. Balancing them would break every line early. */
+  p {
+    text-wrap: pretty;
+  }
+  /* Whatever you can click shows a hand, in one place for every component */
+  :where(
+    a[href],
+    button,
+    summary,
+    select,
+    label:has(input, button),
+    input:is([type="checkbox"], [type="radio"], [type="color"], [type="file"]),
+    [role="button"],
+    [role="tab"],
+    [role="option"],
+    [role^="menuitem"]
+  ) {
+    cursor: pointer;
+  }
+  :where(:disabled, [aria-disabled="true"], [data-disabled]) {
+    cursor: default;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      /* biome-ignore lint/complexity/noImportantStyles: has to win over every component */
+      animation-duration: 1ms !important;
+      /* biome-ignore lint/complexity/noImportantStyles: has to win over every component */
+      transition-duration: 1ms !important;
+    }
+  }
+  h1,
+  h2 {
+    font-family: var(--font-display);
+    line-height: 1.15;
+  }
 }
 
-@keyframes accordion-down {
-  from {
-    height: 0;
-  }
-  to {
-    height: var(--radix-accordion-content-height);
-  }
+/* The loom's timeline draws its own bar, so only the handle shows */
+.loom-range {
+  appearance: none;
+  background: none;
+  cursor: pointer;
 }
-
-@keyframes accordion-up {
-  from {
-    height: var(--radix-accordion-content-height);
-  }
-  to {
-    height: 0;
-  }
+.loom-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 50%;
+  border: 2px solid hsl(var(--primary));
+  background: white;
+}
+.loom-range::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 50%;
+  border: 2px solid hsl(var(--primary));
+  background: white;
 }

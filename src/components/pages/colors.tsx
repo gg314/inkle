@@ -1,4 +1,4 @@
-import { PlusIcon, SwitchIcon, TrashIcon } from "@radix-ui/react-icons";
+import { PlusIcon, TrashIcon } from "@radix-ui/react-icons";
 import { useState } from "react";
 import {
   AlertDialog,
@@ -11,6 +11,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -22,7 +23,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { sortColors } from "@/lib/inkle";
+import { parseHex } from "@/lib/document";
+import { colorFamilies, findsWords, sortColors } from "@/lib/inkle";
 import { cn } from "@/lib/utils";
 import type { Color } from "@/types/inkle";
 
@@ -47,9 +49,25 @@ const ColorSettings = ({
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [colorToDelete, setColorToDelete] = useState<Color | null>(null);
 
+  const [search, setSearch] = useState("");
+  const shown = sortColors(colors).filter(
+    (c) =>
+      !search.trim() || findsWords(search, [c.name, ...colorFamilies(c.hex)]),
+  );
+
+  const hex = parseHex(newColorHex);
+  const taken = colors.some(
+    (c) => c.name.toLowerCase() === newColorName.trim().toLowerCase(),
+  );
+  const problem = !hex
+    ? "Use a hex code such as #336699."
+    : taken
+      ? "You already have a color with that name."
+      : null;
+
   const handleSubmit = () => {
-    if (newColorName.trim() && newColorHex) {
-      handleAddColor(newColorName.trim(), newColorHex);
+    if (newColorName.trim() && hex && !problem) {
+      handleAddColor(newColorName.trim(), hex);
       setNewColorName("");
       setNewColorHex("#000000");
       setOpen(false);
@@ -66,19 +84,20 @@ const ColorSettings = ({
 
   return (
     <div>
-      <div className="mt-4 mb-4">
-        <h2 className="scroll-m-20 pb-2 text-3xl font-semibold tracking-tight first:mt-0">
-          Available settings
-        </h2>
-        <p>
-          Click a color to toggle its availability. Only "available" colors will
-          be shown in the band designer.
-        </p>
-      </div>
-      <div className="mb-8">
-        <Button variant="outline" className="mr-2" onClick={handleToggleAll}>
-          <SwitchIcon className="h-4 w-4" /> Toggle availability for all
-        </Button>
+      <h2 className="mb-1 text-2xl">Your yarn</h2>
+      <p className="mb-4 max-w-prose text-muted-foreground">
+        Check the yarns you own. Color lists show them first, and Surprise me
+        picks from them.
+      </p>
+      <div className="mb-6 flex flex-wrap gap-2">
+        <Input
+          type="search"
+          className="w-full sm:w-56"
+          aria-label="Search yarns"
+          placeholder="Search, like “yellow”"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild>
             <Button variant="outline">
@@ -87,12 +106,20 @@ const ColorSettings = ({
           </DialogTrigger>
           <DialogContent className="sm:max-w-[425px]">
             <DialogHeader>
-              <DialogTitle>Add a new color</DialogTitle>
+              <DialogTitle>Add a color</DialogTitle>
               <DialogDescription>
-                Enter a name and hex code for your new color.
+                Give it a name, and pick the color that looks closest to your
+                yarn.
               </DialogDescription>
             </DialogHeader>
-            <div className="grid gap-4 py-4">
+            <form
+              id="new-color"
+              className="grid gap-4 py-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSubmit();
+              }}
+            >
               <div className="grid grid-cols-4 items-center gap-4">
                 <Label htmlFor="name" className="text-right">
                   Name
@@ -107,18 +134,19 @@ const ColorSettings = ({
               </div>
               <div className="grid grid-cols-4 items-center gap-4">
                 <Label htmlFor="hex" className="text-right">
-                  Hex Code
+                  Color
                 </Label>
                 <div className="col-span-3 flex gap-2">
                   <Input
                     id="hex"
                     type="color"
-                    value={newColorHex}
+                    value={hex ?? "#000000"}
                     onChange={(e) => setNewColorHex(e.target.value)}
-                    className="w-16 h-10 p-1 cursor-pointer"
+                    className="w-16 h-10 p-1"
                   />
                   <Input
                     type="text"
+                    aria-label="Hex code"
                     value={newColorHex}
                     onChange={(e) => setNewColorHex(e.target.value)}
                     className="flex-1"
@@ -126,43 +154,55 @@ const ColorSettings = ({
                   />
                 </div>
               </div>
-            </div>
+            </form>
+            {problem && <p className="text-sm text-red-700">{problem}</p>}
             <DialogFooter>
-              <Button type="submit" onClick={handleSubmit}>
-                Add Color
+              <Button
+                type="submit"
+                form="new-color"
+                disabled={!newColorName.trim() || !!problem}
+              >
+                Add color
               </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
+        <Button variant="ghost" onClick={handleToggleAll}>
+          {colors.some((c) => c.owned) ? "Uncheck all" : "Check all"}
+        </Button>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
-        {sortColors(colors).map((color: Color) => (
-          <div
-            key={color.name}
-            className={cn(
-              "flex items-center my-1 group relative",
-              color.owned ? "opacity-100" : "opacity-30",
-            )}
-          >
-            <button
-              type="button"
-              className="flex items-center cursor-pointer flex-1 bg-transparent border-none p-0 text-left"
-              onClick={() => handleToggleColor(color)}
-            >
-              <div
+      {shown.length === 0 && (
+        <p className="text-muted-foreground">
+          No yarn by that name. You can add it as a new color.
+        </p>
+      )}
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))] gap-x-3 gap-y-1">
+        {shown.map((color: Color) => (
+          <div key={color.name} className="flex min-w-0 items-center">
+            <Label className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md px-1 font-normal hover:bg-muted">
+              <Checkbox
+                checked={color.owned}
+                onCheckedChange={() => handleToggleColor(color)}
+              />
+              <span
+                className="size-6 shrink-0 rounded-sm border border-gray-500"
                 style={{ backgroundColor: color.hex }}
-                className="mx-1 h-6 w-6 rounded-sm border border-gray-600 flex-shrink-0"
-              ></div>
-              <div className="mx-1 flex-1 min-w-0">
-                <div className="font-semibold truncate">{color.name}</div>
-                <div className="text-xs opacity-50">{color.hex}</div>
-              </div>
-            </button>
+              />
+              <span
+                className={cn(
+                  "truncate text-sm",
+                  !color.owned && "text-muted-foreground",
+                )}
+              >
+                {color.name}
+              </span>
+            </Label>
             {color.isCustom && (
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-8 w-8 p-0 opacity-0 group-hover:opacity-100 transition-opacity"
+                className="h-8 w-8 p-0 "
+                aria-label={`Delete ${color.name}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   setColorToDelete(color);
@@ -178,11 +218,10 @@ const ColorSettings = ({
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete Custom Color</AlertDialogTitle>
+            <AlertDialogTitle>Delete this color?</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete "{colorToDelete?.name}"? This will
-              remove it from your color library and replace it with empty spaces
-              in any patterns where it's used. This action cannot be undone.
+              “{colorToDelete?.name}” will leave your yarns. Threads that use it
+              in the band you have open will have no color.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

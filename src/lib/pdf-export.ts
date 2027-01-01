@@ -1,530 +1,738 @@
-import jsPDF from "jspdf";
-import { getKrokbragdOwner } from "@/lib/defaults";
-import { mirrorData, repeat } from "@/lib/inkle";
-import type { BandMode, PatternRow, Repeater } from "@/types/inkle";
+import { jsPDF } from "jspdf";
+import {
+  getOwner,
+  isDoubleShedEdge,
+  LOWERED,
+  ROW_LABELS,
+} from "@/lib/defaults";
+import { buildSurface } from "@/lib/geometry";
+import {
+  activeGroups,
+  buildWeave,
+  draftWidth,
+  isUp,
+  sectionPicks,
+  summarize,
+  type ThreadSummary,
+  type Weave,
+} from "@/lib/weave";
+import type { BandDoc, Color, Section } from "@/types/inkle";
 
-interface PdfExportOptions {
-  rows: PatternRow[];
-  repeaterGroups: Repeater[][];
-  useMirror: boolean;
-  patternTitle: string;
-  creatorName: string;
-  footerLabel: string;
-  mode: BandMode;
-}
+// US Letter in inches. The draft is landscape and pick-up charts are portrait.
+const MARGIN = 0.5;
+const FOOT = 0.55;
+const FONT = "SofiaSans";
+const CELL = 0.185;
+const INK = 30;
+const SOFT = 95;
 
-// US Letter landscape in inches
-const PAGE_W = 11;
-const PAGE_H = 8.5;
-const MARGIN_X = 0.5;
-const MARGIN_Y = 0.4;
-const MARGIN_BOTTOM = 0.25;
-const CONTENT_W = PAGE_W - 2 * MARGIN_X;
+const colorKey = (c: Color) => `${c.name}|${c.hex.toLowerCase()}`;
 
-// Cache the font data across calls, but always register it on each new doc
-let fontBase64: string | null = null;
-
-async function loadBahnschrift(doc: jsPDF) {
-  if (!fontBase64) {
-    const resp = await fetch("/fonts/bahnschrift.ttf");
-    const buf = await resp.arrayBuffer();
-    fontBase64 = arrayBufferToBase64(buf);
-  }
-  doc.addFileToVFS("bahnschrift.ttf", fontBase64);
-  doc.addFont("bahnschrift.ttf", "Bahnschrift", "normal");
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
+/** H and U are left out, because they name the rows of the draft. */
+const LETTERS = "ABCDEFGIJKLMNOPQRSTVWXYZ";
+/** The mark for a color: A, B, ... Z, AA, AB, ... */
+export const code = (i: number): string =>
+  (i >= LETTERS.length ? code(Math.floor(i / LETTERS.length) - 1) : "") +
+  LETTERS[i % LETTERS.length];
 
 function hexToRgb(hex: string): [number, number, number] {
-  hex = hex.replace(/^#/, "");
-  return [
-    parseInt(hex.substring(0, 2), 16),
-    parseInt(hex.substring(2, 4), 16),
-    parseInt(hex.substring(4, 6), 16),
+  const n = Number.parseInt(hex.slice(1), 16);
+  return [n >> 16, (n >> 8) & 255, n & 255];
+}
+const isDark = (hex: string) => {
+  const [r, g, b] = hexToRgb(hex);
+  return 0.299 * r + 0.587 * g + 0.114 * b < 140;
+};
+
+let fontData: string | null = null;
+
+async function loadFont(pdf: jsPDF) {
+  if (!fontData) {
+    const response = await fetch("/fonts/SofiaSans.ttf");
+    if (!response.ok) throw new Error("the font did not load");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192)
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    fontData = btoa(binary);
+  }
+  pdf.addFileToVFS("SofiaSans.ttf", fontData);
+  pdf.addFont("SofiaSans.ttf", FONT, "normal");
+  pdf.setFont(FONT, "normal");
+}
+
+/** Everything the page-drawing helpers share. */
+class Sheet {
+  readonly pdf: jsPDF;
+  readonly missing = new Set<string>();
+  y = 0;
+
+  constructor(pdf: jsPDF) {
+    this.pdf = pdf;
+  }
+  get width() {
+    return this.pdf.internal.pageSize.getWidth();
+  }
+  get bottom() {
+    return this.pdf.internal.pageSize.getHeight() - FOOT;
+  }
+  /** Drop characters the font cannot draw, and remember them. */
+  clean(text: string): string {
+    const { metadata } = this.pdf.getFont() as unknown as {
+      metadata: { characterToGlyph: (code: number) => number };
+    };
+    return [...text]
+      .filter((ch) => {
+        const known = metadata.characterToGlyph(ch.codePointAt(0) ?? 0) > 0;
+        if (!known) this.missing.add(ch);
+        return known;
+      })
+      .join("");
+  }
+  text(
+    text: string,
+    x: number,
+    y: number,
+    size: number,
+    gray = INK,
+    align: "left" | "center" | "right" = "left",
+  ) {
+    this.pdf.setFontSize(size);
+    this.pdf.setTextColor(gray);
+    this.pdf.text(text, x, y, { align });
+  }
+  /** Shrink text to a width, then cut it short if it is still too long. */
+  fitted(raw: string, x: number, y: number, width: number, size: number) {
+    let text = this.clean(raw);
+    const widthAt = (s: number) => {
+      this.pdf.setFontSize(s);
+      return this.pdf.getTextWidth(text);
+    };
+    let fit = size;
+    while (fit > size * 0.65 && widthAt(fit) > width) fit -= 0.5;
+    if (widthAt(fit) > width) {
+      const full = text;
+      let keep = full.length;
+      do text = `${full.slice(0, --keep).trimEnd()}...`;
+      while (keep > 0 && widthAt(fit) > width);
+    }
+    this.text(text, x, y, fit);
+  }
+  newPage(orientation: "landscape" | "portrait") {
+    this.pdf.addPage("letter", orientation);
+    this.y = MARGIN;
+  }
+}
+
+function drawHeader(sheet: Sheet, doc: BandDoc) {
+  const { pdf } = sheet;
+  const y = 0.7;
+  const fields = [
+    { label: "TITLE", value: doc.title, x: MARGIN, width: 5.05 },
+    { label: "CREATOR", value: doc.creator, x: 5.75, width: 2.95 },
+    { label: "DATE", value: "", x: 8.9, width: 1.6 },
   ];
-}
-
-function prepareData(
-  rows: PatternRow[],
-  repeaterGroups: Repeater[][],
-  useMirror: boolean,
-): PatternRow[] {
-  const data = rows.map((b) => ({
-    ...b,
-    colors: repeat(b.colors, repeaterGroups),
-  }));
-  return useMirror ? mirrorData(data) : data;
-}
-
-function drawHeader(
-  doc: jsPDF,
-  y: number,
-  patternTitle: string,
-  creatorName: string,
-): number {
-  doc.setFont("Bahnschrift", "normal");
-
-  const gap = 0.2;
-  const creatorW = CONTENT_W * 0.308;
-  const dateW = CONTENT_W * 0.165;
-  const titleW = CONTENT_W - creatorW - dateW - 2 * gap;
-  const creatorX = MARGIN_X + titleW + gap;
-  const dateX = creatorX + creatorW + gap;
-
-  // Values above lines
-  const valueY = y - 0.08;
-  doc.setFontSize(14);
-  doc.setTextColor(0);
-  if (patternTitle) {
-    doc.text(patternTitle, MARGIN_X, valueY);
+  pdf.setDrawColor(0);
+  pdf.setLineWidth(0.008);
+  for (const { label, value, x, width } of fields) {
+    if (value) sheet.fitted(value, x, y - 0.08, width, 14);
+    pdf.line(x, y, x + width, y);
+    sheet.text(label, x, y + 0.14, 8, 70);
   }
-  if (creatorName) {
-    doc.text(creatorName, creatorX, valueY);
-  }
-
-  // Lines
-  const lineY = y;
-  doc.setDrawColor(0);
-  doc.setLineWidth(0.008);
-  doc.line(MARGIN_X, lineY, MARGIN_X + titleW, lineY);
-  doc.line(creatorX, lineY, creatorX + creatorW, lineY);
-  doc.line(dateX, lineY, dateX + dateW, lineY);
-
-  // Labels below lines
-  const labelY = lineY + 0.14;
-  doc.setFontSize(8);
-  doc.setTextColor(70);
-  doc.text("TITLE", MARGIN_X, labelY);
-  doc.text("CREATOR", creatorX, labelY);
-  doc.text("DATE", dateX, labelY);
-
-  return labelY + 0.325;
+  sheet.y = y + 0.42;
 }
 
-const FIRST_LINE_COLS = 53;
-const CONT_LINE_COLS = 51;
+function drawDraft(sheet: Sheet, doc: BandDoc, codes: Map<string, string>) {
+  const { pdf } = sheet;
+  const n = draftWidth(doc);
+  const labels = ROW_LABELS[doc.mode];
+  const left = MARGIN + 0.18;
+  const most = Math.floor((sheet.width - MARGIN - left) / CELL);
+  // Even lines, so no last thread or two sits alone where it is easy to miss
+  const perLine = n > most ? Math.ceil(n / Math.ceil(n / most)) : most;
+  const groups = activeGroups(doc);
+  for (let from = 0; from < n; from += perLine) {
+    const to = Math.min(n, from + perLine);
+    const onLine = groups
+      .map((g) => g.filter((r) => r.start < to && r.start + r.length > from))
+      .filter((g) => g.length);
+    const height = 0.14 + labels.length * CELL + onLine.length * 0.21 + 0.14;
+    if (sheet.y + height > sheet.bottom) sheet.newPage("landscape");
+    const top = sheet.y + 0.14;
+    const xOf = (col: number) => left + (col - from) * CELL;
 
-function drawDraftRows(
-  doc: jsPDF,
-  data: PatternRow[],
-  y: number,
-  repeaterGroups: Repeater[][],
-  mode: BandMode,
-): number {
-  const numCols = data[0].colors.length;
-  const labelWidth = 0.15;
-  const contLabelWidth = 0.365; // extra indent for "→ cont." label
-  const availableWidth = CONTENT_W - labelWidth;
-  const cellSize = Math.min(
-    0.185,
-    availableWidth / Math.min(numCols, FIRST_LINE_COLS),
-  );
+    for (let c = from; c < to; c++)
+      // The last number always shows, so its neighbour gives way
+      if (c === n - 1 || (c !== n - 2 && (c === from || (c + 1) % 5 === 0)))
+        sheet.text(
+          String(c + 1),
+          xOf(c) + CELL / 2,
+          top - 0.05,
+          6.5,
+          SOFT,
+          "center",
+        );
 
-  // Build line segments: first line up to 52 cols, then 46 each
-  const lines: { colStart: number; colEnd: number; isCont: boolean }[] = [];
-  if (numCols <= FIRST_LINE_COLS) {
-    lines.push({ colStart: 0, colEnd: numCols, isCont: false });
-  } else {
-    lines.push({ colStart: 0, colEnd: FIRST_LINE_COLS, isCont: false });
-    let col = FIRST_LINE_COLS;
-    while (col < numCols) {
-      const end = Math.min(col + CONT_LINE_COLS, numCols);
-      lines.push({ colStart: col, colEnd: end, isCont: true });
-      col = end;
+    labels.forEach((label, r) => {
+      const y = top + r * CELL;
+      sheet.text(label, MARGIN, y + CELL * 0.7, 8);
+      for (let c = from; c < to; c++) {
+        const color = doc.rows[r].colors[c];
+        const owned = getOwner(doc.mode, c, n, doc.edge) === r;
+        if (!owned && !color) {
+          pdf.setFillColor(228, 231, 232);
+          pdf.rect(xOf(c), y, CELL, CELL, "F");
+        }
+      }
+    });
+    pdf.setDrawColor(40, 37, 39);
+    pdf.setLineWidth(0.009);
+    labels.forEach((_, r) => {
+      const y = top + r * CELL;
+      for (let c = from; c < to; c++) {
+        const color = doc.rows[r].colors[c];
+        const x = xOf(c);
+        if (getOwner(doc.mode, c, n, doc.edge) === r || color) {
+          pdf.setFillColor(...hexToRgb(color?.hex ?? "#ffffff"));
+          pdf.rect(x, y, CELL, CELL, "FD");
+          const mark = color && codes.get(colorKey(color));
+          if (mark)
+            sheet.text(
+              mark,
+              x + CELL / 2,
+              y + CELL * 0.68,
+              mark.length > 1 ? 5.5 : 7.5,
+              isDark(color.hex) ? 255 : 0,
+              "center",
+            );
+        } else if (r === 2 && isDoubleShedEdge(doc.mode, c, n, doc.edge)) {
+          pdf.setFillColor(INK, INK, INK);
+          pdf.circle(x + CELL / 2, y + CELL / 2, 0.026, "F");
+        }
+      }
+    });
+    const base = top + labels.length * CELL;
+    if (doc.useMirror && doc.mode === "basic" && to === n) {
+      // Mark the thread the band turns on
+      pdf.setLineWidth(0.03);
+      pdf.line(xOf(n), top - 0.06, xOf(n), base + 0.04);
+      if (xOf(n) < sheet.width - MARGIN - 0.6)
+        sheet.text("center", xOf(n) + 0.06, top + 0.12, 8);
     }
-  }
-
-  const numRows = data.length;
-  const lineSpacing = 0.08; // gap between wrapped line groups
-  const contGap = 0.18; // extra gap for continuation arrow
-  let curY = y;
-
-  for (const line of lines) {
-    const startX = MARGIN_X + labelWidth + (line.isCont ? contLabelWidth : 0);
-
-    // Draw L-shaped arrow and "cont." before continuation lines
-    if (line.isCont) {
-      const centerX = MARGIN_X + labelWidth + contLabelWidth / 2;
-      const shiftDown = cellSize * 0.5;
-
-      // Arrow bounding box: 0.2" wide, centered on centerX
-      const arrowW = 0.13;
-      const arrowLeftX = centerX - arrowW / 2;
-      const arrowRightX = centerX + arrowW / 2;
-
-      const arrowMidY = curY + cellSize * 0.35 + shiftDown;
-      const arrowTopY = arrowMidY - cellSize * 0.4;
-
-      doc.setDrawColor(120);
-      doc.setLineWidth(0.01);
-      doc.line(arrowLeftX, arrowTopY, arrowLeftX, arrowMidY);
-      doc.line(arrowLeftX, arrowMidY, arrowRightX, arrowMidY);
-      const ah = 0.035;
-      doc.line(arrowRightX - ah, arrowMidY - ah, arrowRightX, arrowMidY);
-      doc.line(arrowRightX - ah, arrowMidY + ah, arrowRightX, arrowMidY);
-
-      // "cont." centered below the arrow
-      doc.setFont("Bahnschrift", "normal");
-      doc.setFontSize(6.5);
-      doc.setTextColor(120);
-      doc.text("cont.", centerX, arrowMidY + 0.13, { align: "center" });
-    }
-
-    const isKrokbragd = mode === "krokbragd";
-    const totalCols = data[0].colors.length;
-
-    // First pass: draw all grey (disabled) cells
-    for (let rowIdx = 0; rowIdx < numRows; rowIdx++) {
-      const rowY = curY + rowIdx * cellSize;
-      for (let colIdx = line.colStart; colIdx < line.colEnd; colIdx++) {
-        const disabled = isKrokbragd
-          ? getKrokbragdOwner(colIdx, totalCols) !== rowIdx
-          : (rowIdx + colIdx) % 2 === 1;
-        if (disabled) {
-          doc.setFillColor(228, 231, 232);
-          doc.rect(
-            startX + (colIdx - line.colStart) * cellSize,
-            rowY,
-            cellSize,
-            cellSize,
-            "F",
+    onLine.forEach((group, g) => {
+      const y0 = base + 0.06 + g * 0.21;
+      const y1 = y0 + 0.1;
+      pdf.setDrawColor(60);
+      pdf.setLineWidth(0.008);
+      for (const r of group) {
+        const end = r.start + r.length;
+        const x0 = xOf(Math.max(from, r.start));
+        const x1 = xOf(Math.min(to, end));
+        if (r.start >= from) pdf.line(x0, y0, x0, y1);
+        pdf.line(x0, y1, x1, y1);
+        if (end <= to) {
+          pdf.line(x1, y0, x1, y1);
+          sheet.text(
+            `\u00d7${r.count}`,
+            (x0 + x1) / 2,
+            y0 + 0.075,
+            7.5,
+            INK,
+            "center",
           );
         }
       }
-    }
-
-    // Second pass: draw active cells and labels
-    for (let rowIdx = 0; rowIdx < numRows; rowIdx++) {
-      const row = data[rowIdx];
-      const rowY = curY + rowIdx * cellSize;
-
-      // Row label (only on first line)
-      if (!line.isCont) {
-        doc.setFont("Bahnschrift", "normal");
-        doc.setFontSize(8);
-        doc.setTextColor(0);
-        doc.text(row.label, MARGIN_X, rowY + cellSize * 0.75);
-      }
-
-      for (let colIdx = line.colStart; colIdx < line.colEnd; colIdx++) {
-        const disabled = isKrokbragd
-          ? getKrokbragdOwner(colIdx, totalCols) !== rowIdx
-          : (rowIdx + colIdx) % 2 === 1;
-        if (disabled) continue;
-
-        const color = row.colors[colIdx];
-        const cellX = startX + (colIdx - line.colStart) * cellSize;
-
-        doc.setDrawColor(40, 37, 39);
-        doc.setLineWidth(0.009);
-        if (color) {
-          const [r, g, b] = hexToRgb(color.hex);
-          doc.setFillColor(r, g, b);
-        } else {
-          doc.setFillColor(255, 255, 255);
-        }
-        doc.rect(cellX, rowY, cellSize, cellSize, "FD");
-      }
-    }
-
-    // Draw repeater brackets below the cells for this line
-    const bracketTopY = curY + numRows * cellSize + 0.06;
-    const bracketH = 0.1;
-    for (let gi = 0; gi < repeaterGroups.length; gi++) {
-      const groupOffsetY = gi * (bracketH + 0.12);
-      for (const repeater of repeaterGroups[gi]) {
-        const repeaterEnd = repeater.start + repeater.length;
-        // Clamp repeater range to this line's visible columns
-        const rStart = Math.max(repeater.start, line.colStart);
-        const rEnd = Math.min(repeaterEnd, line.colEnd);
-        if (rStart >= rEnd) continue;
-
-        const leftX = startX + (rStart - line.colStart) * cellSize;
-        const rightX = startX + (rEnd - line.colStart) * cellSize;
-        const topY = bracketTopY + groupOffsetY;
-        const botY = topY + bracketH;
-
-        const isRealStart = rStart === repeater.start;
-        const isRealEnd = rEnd === repeaterEnd;
-
-        doc.setDrawColor(60);
-        doc.setLineWidth(0.008);
-        // U-shaped bracket: only draw tick marks at real endpoints
-        if (isRealStart) doc.line(leftX, topY, leftX, botY);
-        doc.line(leftX, botY, rightX, botY);
-        if (isRealEnd) doc.line(rightX, topY, rightX, botY);
-
-        // "×N" label centered — only on the segment with the real end
-        if (isRealEnd) {
-          doc.setFont("Bahnschrift", "normal");
-          doc.setFontSize(7);
-          doc.setTextColor(100);
-          doc.text(
-            `\u00d7${repeater.count}`,
-            (leftX + rightX) / 2,
-            topY + bracketH * 0.65,
-            { align: "center" },
-          );
-        }
-      }
-    }
-
-    // Calculate bracket space used
-    const bracketSpace =
-      repeaterGroups.length > 0
-        ? repeaterGroups.length * (bracketH + 0.12) + 0.02
-        : 0;
-
-    curY +=
-      numRows * cellSize +
-      bracketSpace +
-      lineSpacing +
-      (lines.length > 1 ? contGap : 0);
+    });
+    sheet.y = top + height - 0.14;
   }
 
-  return curY + 0.4;
-}
-
-function drawHexPattern(doc: jsPDF, data: PatternRow[], startY: number) {
-  const numCols = data[0].colors.length;
-
-  // Hex dimensions in inches — scale to fit page width
-  const labelWidth = 0.3;
-  const availableWidth = CONTENT_W - labelWidth;
-  const baseHexW = Math.min(0.12, availableWidth / (numCols / 2 + 0.5)) * 0.7;
-  const hexW = baseHexW * 0.85;
-  const hexH = 2.5 * baseHexW;
-
-  const startX = MARGIN_X + labelWidth + 0.7;
-
-  // Calculate how many tile repeats fit in the remaining page
-  const tileHeight = (data.length * hexH * 3) / 4;
-  const availableHeight = PAGE_H - MARGIN_BOTTOM - startY - 0.3; // leave room for footer
-  const repeatCount = Math.max(1, Math.floor(availableHeight / tileHeight) - 1);
-
-  for (let rep = 0; rep < repeatCount; rep++) {
-    const repOffsetY = rep * tileHeight;
-
-    for (let rowIdx = 0; rowIdx < data.length; rowIdx++) {
-      const row = data[rowIdx];
-      for (let colIdx = 0; colIdx < row.colors.length; colIdx++) {
-        // Skip cells not owned by this row
-        if ((rowIdx + colIdx) % 2 === 1) continue;
-
-        const color = row.colors[colIdx];
-        const cx = startX + (colIdx / 2) * hexW;
-        const cy = startY + repOffsetY + (rowIdx * hexH * 3) / 4;
-
-        // Skip if off page
-        if (cy + hexH > PAGE_H - MARGIN_BOTTOM - 0.3) continue;
-
-        drawHexCell(doc, cx, cy, hexW, hexH, color?.hex ?? null);
-      }
-    }
+  const notes = [
+    doc.mode === "krokbragd"
+      ? "Warp from left to right. H1 is heddled on the peg. U2 and U3 are not, and each is raised with its own set of loose heddles."
+      : "Warp from left to right. H is a heddled thread and U is an unheddled one.",
+  ];
+  if (doc.mode === "krokbragd" && doc.edge > 1)
+    notes.push(
+      "Dots: these U2 edge threads also go through the U3 heddles, so they rise in both sheds.",
+    );
+  if (groups.length)
+    notes.push(
+      groups.length > 1
+        ? "Brackets: warp the threads above them that many times. Work the upper bracket first, then repeat the whole of the lower one."
+        : "Brackets: warp the threads above them that many times.",
+    );
+  if (doc.useMirror && doc.mode === "basic")
+    notes.push(
+      "This draft is half the band. Warp all of it, repeats included, then warp it again in reverse, leaving out the thread you just finished on.",
+    );
+  for (const note of notes) {
+    sheet.text(note, MARGIN, sheet.y + 0.1, 8.5);
+    sheet.y += 0.17;
   }
+  sheet.y += 0.12;
 }
 
-// Krokbragd weave row alternation: 1-2-1-3 cycle
-// Maps visual row index to data row index (0=H1, 1=U2, 2=U3)
-function getWeaveRow(visualRow: number): number {
-  const cycle = visualRow % 4;
-  if (cycle === 0 || cycle === 2) return 0; // H1
-  if (cycle === 1) return 1; // U2
-  return 2; // U3
-}
-
-const WEAVE_ROWS_PER_TILE = 4; // one full 1-2-1-3 cycle
-
-function drawKrokbragdHexPattern(
-  doc: jsPDF,
-  data: PatternRow[],
-  startY: number,
+function drawBand(
+  sheet: Sheet,
+  weave: Weave,
+  box: { x: number; y: number; width: number; height: number },
 ) {
-  const totalCols = data[0].colors.length;
-
-  // Hex dimensions in inches — scale to fit page width, 30% skinnier than basic
-  const labelWidth = 0.3;
-  const availableWidth = CONTENT_W - labelWidth;
-  const baseHexW = Math.min(0.12, availableWidth / (totalCols / 2 + 0.5)) * 0.7;
-  const hexW = baseHexW * 0.85;
-  const hexH = 2.5 * baseHexW;
-
-  const startX = MARGIN_X + labelWidth + 0.7;
-
-  // Precompute cumulative H1 cell count before each column index
-  const h1Before: number[] = new Array(totalCols);
-  let h1Count = 0;
-  for (let i = 0; i < totalCols; i++) {
-    h1Before[i] = h1Count;
-    if (getKrokbragdOwner(i, totalCols) === 0) h1Count++;
-  }
-
-  // Calculate how many tile repeats fit in the remaining page
-  const tileHeight = (WEAVE_ROWS_PER_TILE * hexH * 3) / 4;
-  const availableHeight = PAGE_H - MARGIN_BOTTOM - startY - 0.3;
-  const repeatCount = Math.max(1, Math.floor(availableHeight / tileHeight) - 1);
-
-  // Treadling sequence: 1-2-1-3 mapped to display labels
-  const treadlingLabels = [1, 2, 1, 3];
-
-  for (let rep = 0; rep < repeatCount; rep++) {
-    const repOffsetY = rep * tileHeight;
-
-    for (let vRow = 0; vRow < WEAVE_ROWS_PER_TILE; vRow++) {
-      const dataRowIdx = getWeaveRow(vRow);
-      const row = data[dataRowIdx];
-
-      const rowCy = startY + repOffsetY + (vRow * hexH * 3) / 4;
-
-      // Skip if off page
-      if (rowCy + hexH > PAGE_H - MARGIN_BOTTOM - 0.3) continue;
-
-      // Treadling number to the left
-      doc.setFont("Bahnschrift", "normal");
-      doc.setFontSize(7);
-      doc.setTextColor(120);
-      doc.text(
-        String(treadlingLabels[vRow]),
-        startX - 0.15,
-        rowCy + hexH * 0.7,
-        { align: "center" },
+  const { pdf } = sheet;
+  const surface = buildSurface(weave);
+  const gap = 0.3;
+  let unit = Math.min(0.15, box.width / surface.width);
+  let columns = 1;
+  if (!weave.endless) {
+    // Fold a finite band into columns, as large as shows all of it
+    const fits = () => {
+      columns = Math.max(
+        1,
+        Math.floor((box.width + gap) / (surface.width * unit + gap)),
       );
-
-      for (let colIdx = 0; colIdx < row.colors.length; colIdx++) {
-        // Skip cells not owned by this row
-        const owner = getKrokbragdOwner(colIdx, totalCols);
-        if (owner !== dataRowIdx) {
-          // Exception: U3 border positions get filled with U2 colors
-          if (dataRowIdx === 2) {
-            const isLeftBorder = colIdx === 1 || colIdx === 3;
-            const isRightBorder =
-              colIdx === totalCols - 4 || colIdx === totalCols - 2;
-            if (!(isLeftBorder || isRightBorder)) continue;
-          } else {
-            continue;
-          }
-        }
-
-        // For U3 border positions, use U2 colors
-        let color = row.colors[colIdx];
-        if (dataRowIdx === 2 && color === null) {
-          const isLeftBorder = colIdx === 1 || colIdx === 3;
-          const isRightBorder =
-            colIdx === totalCols - 4 || colIdx === totalCols - 2;
-          if (isLeftBorder || isRightBorder) {
-            color = data[1].colors[colIdx];
-          }
-        }
-
-        const n = h1Before[colIdx];
-        const cx = startX + (vRow % 2 === 1 ? n * hexW - hexW / 2 : n * hexW);
-        const cy = rowCy;
-
-        // Skip if off page
-        if (cy + hexH > PAGE_H - MARGIN_BOTTOM - 0.3) continue;
-
-        drawHexCell(doc, cx, cy, hexW, hexH, color?.hex ?? null);
-      }
+      return columns * box.height >= surface.length * unit;
+    };
+    while (!fits() && unit > 0.045) unit *= 0.95;
+  }
+  const perColumn = box.height / unit;
+  const shown = weave.endless
+    ? perColumn
+    : Math.min(surface.length, columns * perColumn);
+  let base = box.y;
+  for (let c = 0; c * perColumn < shown - 1e-6; c++) {
+    const from = c * perColumn;
+    const length = Math.min(perColumn, shown - from);
+    const left = box.x + c * (surface.width * unit + gap);
+    base = box.y + Math.min(perColumn, shown) * unit;
+    pdf.saveGraphicsState();
+    pdf.rect(
+      left,
+      base - length * unit,
+      surface.width * unit,
+      length * unit,
+      null,
+    );
+    pdf.clip();
+    pdf.discardPath();
+    pdf.setLineWidth(0.004);
+    pdf.setLineJoin("round");
+    for (const f of surface.floats(from, from + length)) {
+      const rgb = hexToRgb(f.hex ?? "#ffffff");
+      pdf.setFillColor(...rgb);
+      // Dark yarn needs a lighter outline or the threads run together
+      const [r, g, b] = isDark(f.hex ?? "#ffffff")
+        ? rgb.map((v) => Math.min(150, v + 65))
+        : rgb.map((v) => Math.min(102, Math.max(0, v - 60)));
+      pdf.setDrawColor(r, g, b);
+      f.points.forEach(([x, y], i) => {
+        const at = [left + x * unit, base - (y - from) * unit] as const;
+        if (i) pdf.lineTo(...at);
+        else pdf.moveTo(...at);
+      });
+      pdf.close();
+      pdf.fillStroke();
+    }
+    pdf.restoreGraphicsState();
+  }
+  if (!weave.endless) {
+    const last = surface.pickAt(Math.max(0, shown - 1e-6)) + 1;
+    sheet.text(
+      `${
+        last < weave.picks.length
+          ? `The first ${last} of ${weave.picks.length} picks`
+          : `All ${weave.picks.length} picks`
+      }, from the bottom up${columns > 1 && shown > perColumn ? ", then on to the next column" : ""}. To read letters, turn the page a quarter turn clockwise.`,
+      box.x,
+      base + 0.16,
+      8.5,
+    );
+    return;
+  }
+  const length = shown;
+  if (weave.mode === "krokbragd") {
+    // Shed for each pick, read from the bottom up
+    for (let p = 0; surface.pickStart(p + 1) <= length; p++) {
+      const middle = (surface.pickStart(p) + surface.pickStart(p + 1)) / 2;
+      const shed = weave.picks[p % weave.picks.length].shed;
+      sheet.text(
+        String(shed + 1),
+        box.x - 0.09,
+        base - middle * unit + 0.035,
+        7,
+        SOFT,
+        "center",
+      );
     }
   }
 }
 
-function drawHexCell(
-  doc: jsPDF,
-  cx: number,
-  cy: number,
-  hexW: number,
-  hexH: number,
-  hex: string | null,
+const TABLE = 3.5;
+
+/** Thread counts per color. Continues on a new page when it has to. */
+function drawThreads(
+  sheet: Sheet,
+  doc: BandDoc,
+  summary: ThreadSummary,
+  codes: Map<string, string>,
 ) {
-  const points = [
-    [cx + hexW / 2, cy],
-    [cx + hexW, cy + hexH / 4],
-    [cx + hexW, cy + (3 * hexH) / 4],
-    [cx + hexW / 2, cy + hexH],
-    [cx, cy + (3 * hexH) / 4],
-    [cx, cy + hexH / 4],
-  ];
-
-  const [r, g, b] = hex ? hexToRgb(hex) : [255, 255, 255];
-  doc.setFillColor(r, g, b);
-  doc.setDrawColor(
-    Math.min(102, Math.max(0, r - 60)),
-    Math.min(102, Math.max(0, g - 60)),
-    Math.min(102, Math.max(0, b - 60)),
-  );
-  doc.setLineWidth(0.004);
-
-  doc.moveTo(points[0][0], points[0][1]);
-  for (let i = 1; i < points.length; i++) {
-    doc.lineTo(points[i][0], points[i][1]);
+  const { pdf } = sheet;
+  const labels = ROW_LABELS[doc.mode];
+  const x = sheet.width - MARGIN - TABLE;
+  const right = x + TABLE;
+  const colX = (i: number) => right - 0.55 - (labels.length - 1 - i) * 0.36;
+  const blank = summary.colors.length === 0;
+  const count = blank ? 6 : summary.colors.length;
+  const room = sheet.bottom - sheet.y - 0.75;
+  const row = Math.min(0.215, Math.max(0.155, room / count));
+  const size = row < 0.19 ? 8 : 9;
+  let y = sheet.y + 0.12;
+  const rule = (at: number, gray: number) => {
+    pdf.setDrawColor(gray);
+    pdf.setLineWidth(0.007);
+    pdf.line(x, at, right, at);
+  };
+  const numbers = (perRow: number[], total: number, at: number) => {
+    perRow.forEach((v, i) => {
+      if (v) sheet.text(String(v), colX(i), at, size, INK, "right");
+    });
+    sheet.text(String(total), right, at, size, INK, "right");
+  };
+  const heading = () => {
+    sheet.text("Thread count", x, y, 8.5, SOFT);
+    labels.forEach((l, i) => {
+      sheet.text(l, colX(i), y, 8.5, SOFT, "right");
+    });
+    sheet.text("Total", right, y, 8.5, SOFT, "right");
+    y += 0.07;
+    rule(y, 40);
+  };
+  const next = () => {
+    if (y + row > sheet.bottom) {
+      sheet.newPage("landscape");
+      y = sheet.y + 0.12;
+      heading();
+    }
+    y += row;
+  };
+  heading();
+  for (let i = 0; i < count; i++) {
+    next();
+    const entry = summary.colors[i];
+    pdf.setFillColor(...hexToRgb(entry?.color.hex ?? "#ffffff"));
+    pdf.setDrawColor(40);
+    pdf.setLineWidth(0.007);
+    pdf.rect(x, y - row * 0.8, row * 0.75, row * 0.7, "FD");
+    if (entry) {
+      sheet.text(
+        codes.get(colorKey(entry.color)) ?? "",
+        x + 0.24,
+        y - row * 0.25,
+        size,
+      );
+      sheet.fitted(
+        entry.color.name,
+        x + 0.46,
+        y - row * 0.25,
+        colX(0) - x - 0.8,
+        size,
+      );
+      numbers(entry.perRow, entry.total, y - row * 0.25);
+    }
+    rule(y, 205);
   }
-  doc.close();
-  doc.fillStroke();
+  if (!blank && summary.unset) {
+    next();
+    sheet.text("No color yet", x, y - row * 0.25, size, SOFT);
+    sheet.text(
+      String(summary.unset),
+      right,
+      y - row * 0.25,
+      size,
+      SOFT,
+      "right",
+    );
+  }
+  next();
+  rule(y - row, 40);
+  sheet.text("All threads", x, y - row * 0.25, size);
+  numbers(summary.perRow, summary.total, y - row * 0.25);
+  const krok = doc.mode === "krokbragd";
+  const weaving = doc.lengthwise
+    ? "Weave the parts in the order on the next page."
+    : krok
+      ? "Weave H1, U2, H1, U3 and repeat. The picture reads upward."
+      : "Weave with H up, then U up, and repeat. The picture reads upward.";
+  const weft = `Weft: ${doc.weft?.name ?? "same as the edge threads"}`;
+  const source = doc.source ? [doc.source] : [];
+  // Heddles come first: they are threaded while winding, not afterwards
+  const steps = [
+    `Wind the warp one thread at a time, starting from thread 1. ${
+      krok
+        ? "Put each H1 thread through a heddle as you go, but not U2 or U3."
+        : "Put each H thread through a heddle as you go, and leave each U thread unheddled."
+    } Tie on the next color where it changes.`,
+    ...(krok
+      ? [
+          "Give the U2 threads a set of loose heddles, and the U3 threads another.",
+        ]
+      : []),
+    `${
+      krok
+        ? weaving
+        : doc.lengthwise
+          ? `For an H row push the U threads down, and for a U row lift them up. ${weaving}`
+          : "Push the U threads down and pass the weft: H is up. Lift the U threads up and pass it again. Repeat. The picture reads upward."
+    } Pull the weft snug, so that only the edges show it.`,
+  ];
+  pdf.setFontSize(8.5);
+  const wrap = (list: string[]) =>
+    list.flatMap(
+      (l) => pdf.splitTextToSize(sheet.clean(l), TABLE - 0.15) as string[],
+    );
+  const full = [weft, ...steps.map((s, i) => `${i + 1}. ${s}`), ...source];
+  const fits = y + 0.03 + wrap(full).length * 0.16 < sheet.bottom + 0.05;
+  y += 0.03;
+  // A long color list leaves room only for what you cannot do without
+  for (const line of wrap(fits ? full : [weft, weaving, ...source])) {
+    y += 0.16;
+    if (y < sheet.bottom + 0.05) sheet.text(line, x, y, 8.5);
+  }
 }
 
-function drawFooter(doc: jsPDF, footerLabel: string) {
-  doc.setFont("Bahnschrift", "normal");
-  doc.setFontSize(9.5);
-  doc.setTextColor(150);
+function drawSections(sheet: Sheet, doc: BandDoc, weave: Weave) {
+  const sections = doc.lengthwise?.sections;
+  if (!sections) return;
+  const { pdf } = sheet;
+  // Each distinct chart is printed once, however often it is woven
+  const charts: Section[] = [];
+  const chartOf = sections.map((s) => {
+    if (!s.flips.some((f) => f.length)) return -1;
+    const key = JSON.stringify(s.flips);
+    const known = charts.findIndex((c) => JSON.stringify(c.flips) === key);
+    return known >= 0 ? known : charts.push(s) - 1;
+  });
 
-  const footerText = footerLabel
-    ? `https://inkle.band - ${footerLabel}`
-    : "https://inkle.band";
+  sheet.newPage("portrait");
+  sheet.y += 0.1;
+  sheet.text("Weaving order", MARGIN, sheet.y, 14);
+  sheet.y += 0.25;
+  let done = 0;
+  sections.forEach((s, i) => {
+    if (sheet.y > sheet.bottom - 0.1) sheet.newPage("portrait");
+    const total = s.picks * s.times;
+    sheet.text(`${i + 1}`, MARGIN + 0.15, sheet.y, 10, SOFT, "right");
+    sheet.fitted(s.name, MARGIN + 0.28, sheet.y, 2.1, 10);
+    sheet.text(
+      `${s.picks} picks${s.times > 1 ? `, ${s.times} times` : ""}`,
+      MARGIN + 2.5,
+      sheet.y,
+      10,
+    );
+    sheet.text(
+      chartOf[i] < 0 ? "plain weave, no hand picks" : `chart ${chartOf[i] + 1}`,
+      MARGIN + 4.1,
+      sheet.y,
+      10,
+    );
+    sheet.text(
+      `picks ${done + 1} to ${done + total}`,
+      sheet.width - MARGIN,
+      sheet.y,
+      10,
+      SOFT,
+      "right",
+    );
+    done += total;
+    sheet.y += 0.21;
+  });
+  sheet.y += 0.1;
+  for (const line of [
+    "Every part starts with the H threads up and ends with the U threads up.",
+    "Read charts from the bottom up. Gray squares are threads below; the rest are on top. A dot marks a thread you move by hand.",
+    "Thread numbers count the whole warp from the left, after repeats and mirroring.",
+  ]) {
+    if (sheet.y > sheet.bottom) sheet.newPage("portrait");
+    sheet.text(line, MARGIN, sheet.y, 9, INK);
+    sheet.y += 0.17;
+  }
 
-  doc.text(footerText, PAGE_W - MARGIN_X, PAGE_H - MARGIN_BOTTOM, {
-    align: "right",
+  const n = weave.warps.length;
+  charts.forEach((section, c) => {
+    const gutter = 0.38;
+    const cell = Math.min(0.17, (sheet.width - 2 * MARGIN - 2 * gutter) / n);
+    const rowH = 0.14;
+    const picks = sectionPicks(section, 0);
+    const headH = 0.62;
+    for (let from = 0; from < picks.length; ) {
+      const wanted = (picks.length - from) * rowH + headH;
+      // Keep a chart whole if a fresh page can hold it
+      const pageRoom = 11 - FOOT - MARGIN;
+      if (sheet.y + 0.3 + Math.min(wanted, pageRoom - 0.3) > sheet.bottom)
+        sheet.newPage("portrait");
+      else sheet.y += 0.3;
+      const rows = Math.min(
+        picks.length - from,
+        Math.floor((sheet.bottom - sheet.y - headH) / rowH),
+      );
+      sheet.text(
+        sheet.clean(
+          `Chart ${c + 1}: ${section.name}${from ? ", continued" : ""}`,
+        ),
+        MARGIN,
+        sheet.y + 0.14,
+        12,
+      );
+      const top = sheet.y + 0.45;
+      const xOf = (i: number) => MARGIN + gutter + i * cell;
+      for (let i = 0; i < n; i++)
+        if (i === 0 || (i + 1) % 5 === 0)
+          sheet.text(
+            String(i + 1),
+            xOf(i) + cell / 2,
+            top - 0.05,
+            6.5,
+            SOFT,
+            "center",
+          );
+      for (let r = 0; r < rows; r++) {
+        const p = from + r;
+        const y = top + (rows - 1 - r) * rowH;
+        sheet.text(
+          String(p + 1),
+          xOf(0) - 0.07,
+          y + rowH * 0.72,
+          7.5,
+          INK,
+          "right",
+        );
+        sheet.text(
+          ROW_LABELS.basic[p % 2],
+          xOf(n) + 0.07,
+          y + rowH * 0.72,
+          7.5,
+          INK,
+        );
+        pdf.setLineWidth(0.004);
+        weave.warps.forEach((w, i) => {
+          const up = isUp(w, i, picks[p]);
+          pdf.setDrawColor(150);
+          pdf.setFillColor(
+            ...hexToRgb(up ? (w.color?.hex ?? "#ffffff") : LOWERED),
+          );
+          pdf.rect(xOf(i), y, cell, rowH, "FD");
+          if (picks[p].flips.includes(i)) {
+            pdf.setFillColor(...hexToRgb(up ? "#ffffff" : "#3c3c3c"));
+            pdf.setDrawColor(20);
+            pdf.circle(xOf(i) + cell / 2, y + rowH / 2, 0.024, "FD");
+          }
+        });
+      }
+      sheet.y = top + rows * rowH + 0.12;
+      from += rows;
+    }
+    // The same moves in words, with no pick left out
+    sheet.y += 0.08;
+    const line = (words: number) => {
+      if (sheet.y + words * 0.14 <= sheet.bottom) return;
+      sheet.newPage("portrait");
+      sheet.y += 0.1;
+    };
+    // Not just a line or two at the foot of a page
+    line(Math.min(10, picks.length + 3));
+    sheet.text("In weaving order, starting with pick 1:", MARGIN, sheet.y, 9);
+    sheet.y += 0.2;
+    picks.forEach((pick, p) => {
+      const plain = (q: number) => picks[q] && !picks[q].flips.length;
+      if (plain(p)) {
+        if (plain(p - 1)) return;
+        let end = p;
+        while (plain(end + 1)) end++;
+        line(1);
+        sheet.text(
+          end > p
+            ? `Picks ${p + 1} to ${end + 1}`
+            : `Pick ${p + 1}, ${ROW_LABELS.basic[p % 2]}`,
+          MARGIN,
+          sheet.y,
+          8.5,
+          SOFT,
+        );
+        sheet.text("plain weave", MARGIN + 0.85, sheet.y, 8.5, SOFT);
+        sheet.y += 0.17;
+        return;
+      }
+      const sorted = [...pick.flips].sort((a, b) => a - b);
+      const list = (up: boolean) =>
+        sorted
+          .filter((t) => isUp(weave.warps[t], t, pick) === up)
+          .map((t) => t + 1)
+          .join(", ");
+      const parts = [
+        list(true) && `lift ${list(true)}`,
+        list(false) && `push down ${list(false)}`,
+      ].filter(Boolean);
+      pdf.setFontSize(8.5);
+      const lines: string[] = pdf.splitTextToSize(
+        parts.join("; "),
+        sheet.width - 2 * MARGIN - 0.85,
+      );
+      line(lines.length);
+      sheet.text(
+        `Pick ${p + 1}, ${ROW_LABELS.basic[p % 2]}`,
+        MARGIN,
+        sheet.y,
+        8.5,
+        SOFT,
+      );
+      for (const words of lines) {
+        sheet.text(words, MARGIN + 0.85, sheet.y, 8.5);
+        sheet.y += 0.14;
+      }
+      sheet.y += 0.03;
+    });
   });
 }
 
-export async function exportPdf(options: PdfExportOptions) {
-  const {
-    rows,
-    repeaterGroups,
-    useMirror,
-    patternTitle,
-    creatorName,
-    footerLabel,
-    mode,
-  } = options;
-  const data = prepareData(rows, repeaterGroups, useMirror);
-
-  const doc = new jsPDF({
+export async function buildPdf(
+  doc: BandDoc,
+): Promise<{ pdf: jsPDF; unprintable: string }> {
+  const pdf = new jsPDF({
     orientation: "landscape",
     unit: "in",
     format: "letter",
   });
+  await loadFont(pdf);
+  const sheet = new Sheet(pdf);
+  const weave = buildWeave(doc);
+  const summary = summarize(doc);
+  const codes = new Map(
+    summary.colors.map((c, i) => [colorKey(c.color), code(i)]),
+  );
 
-  await loadBahnschrift(doc);
-  doc.setFont("Bahnschrift", "normal");
+  drawHeader(sheet, doc);
+  drawDraft(sheet, doc, codes);
+  if (sheet.bottom - sheet.y < 2) sheet.newPage("landscape");
+  drawBand(sheet, weave, {
+    x: MARGIN + 0.18,
+    y: sheet.y,
+    width: sheet.width - 2 * MARGIN - TABLE - 0.6,
+    height: sheet.bottom - sheet.y - (weave.endless ? 0.05 : 0.2),
+  });
+  drawThreads(sheet, doc, summary, codes);
+  drawSections(sheet, doc, weave);
 
-  let y = MARGIN_Y + 0.3;
-
-  // Header with TITLE / CREATOR / DATE fields
-  y = drawHeader(doc, y, patternTitle, creatorName);
-
-  // H/U draft rows (unexpanded, with repeater brackets)
-  y = drawDraftRows(doc, rows, y, repeaterGroups, mode);
-
-  // Hexagon pattern
-  if (mode === "krokbragd") {
-    drawKrokbragdHexPattern(doc, data, y);
-  } else {
-    drawHexPattern(doc, data, y);
+  const pages = pdf.getNumberOfPages();
+  for (let p = 1; p <= pages; p++) {
+    pdf.setPage(p);
+    const y = pdf.internal.pageSize.getHeight() - 0.28;
+    sheet.text("https://inkle.band", sheet.width - MARGIN, y, 9, 130, "right");
+    if (pages > 1) sheet.text(`Page ${p} of ${pages}`, MARGIN, y, 9, 130);
   }
+  return { pdf, unprintable: [...sheet.missing].join(" ") };
+}
 
-  // Footer
-  drawFooter(doc, footerLabel);
-
-  // Save
-  const filename = patternTitle ? `${patternTitle}.pdf` : "inkle-pattern.pdf";
-  doc.save(filename);
+export async function exportPdf(doc: BandDoc) {
+  const { pdf, unprintable } = await buildPdf(doc);
+  const name = doc.title.trim().replace(/[\\/:*?"<>|]/g, "-");
+  pdf.save(`${name || "inkle-pattern"}.pdf`);
+  return { unprintable };
 }
