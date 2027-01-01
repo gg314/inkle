@@ -1,50 +1,95 @@
-import type { BandMode, PatternRow } from "@/types/inkle";
+import type { BandDoc, BandMode, PatternRow } from "@/types/inkle";
 
-const BASIC_DEFAULT_ROWS: PatternRow[] = [
-  { label: "H", colors: [null, null, null, null, null] },
-  { label: "U", colors: [null, null, null, null, null] },
-];
+export const DEFAULT_EDGE = 5;
+export const EDGE_WIDTHS = [1, 3, 5, 7];
 
-// N=0: 9 warps (borders only). Ownership: H1 | U2 H1 U2 H1 | U2 H1 U2 H1
-export const KROKBRAGD_MIN_WARPS = 9;
+export const ROW_LABELS: Record<BandMode, string[]> = {
+  basic: ["H", "U"],
+  krokbragd: ["H1", "U2", "U3"],
+};
 
-const KROKBRAGD_DEFAULT_ROWS: PatternRow[] = [
-  { label: "H1", colors: Array(KROKBRAGD_MIN_WARPS).fill(null) },
-  { label: "U2", colors: Array(KROKBRAGD_MIN_WARPS).fill(null) },
-  { label: "U3", colors: Array(KROKBRAGD_MIN_WARPS).fill(null) },
-];
+/** Chart squares for a thread that is under the weft. */
+export const LOWERED = "#cbd1da";
 
-export function getDefaultRows(mode: BandMode): PatternRow[] {
-  const rows =
-    mode === "krokbragd" ? KROKBRAGD_DEFAULT_ROWS : BASIC_DEFAULT_ROWS;
-  return rows.map((r) => ({ ...r, colors: [...r.colors] }));
+export const ROW_HELP: Record<BandMode, string[]> = {
+  basic: ["Heddled thread", "Unheddled thread"],
+  krokbragd: [
+    "Shed 1: on the loom's normal heddles, woven every other pick",
+    "Shed 2: not on the peg, but raised with a set of loose heddles",
+    "Shed 3: not on the peg, but raised with a second set of loose heddles",
+  ],
+};
+
+/** Narrowest krokbragd band: two edges, or one full group without them. */
+export function krokbragdMinWarps(edge: number): number {
+  return edge === 1 ? 4 : 2 * edge - 1;
 }
 
 /**
- * Returns which row index (0=H1, 1=U2, 2=U3) owns a given column in krokbragd.
+ * Which row (0=H1, 1=U2, 2=U3) owns a column in krokbragd.
  *
- * Layout: [H1] [U2 H1 U2 H1] [middle: U3 U2 H1 cycling...] [U2 H1 U2 H1]
- *          0    1  2  3  4     5 ...                           last 4
+ * With the usual 5-thread edge:
+ *   [H1 U2 H1 U2 H1] [U3 U2 H1 ...] [U2 H1 U2 H1]
+ * The last H1 of the middle is also the fifth thread of the right edge.
  */
-export function getKrokbragdOwner(colIdx: number, totalCols: number): number {
-  const borderEnd = 5; // first 5 columns: indices 0-4
-  const tailStart = totalCols - 4; // last 4 columns
+export function getKrokbragdOwner(
+  col: number,
+  total: number,
+  edge = DEFAULT_EDGE,
+): number {
+  if (col < edge) return col % 2;
+  const tailStart = total - (edge - 1);
+  if (col >= tailStart) return (col - tailStart) % 2 === 0 ? 1 : 0;
+  return [2, 1, 0][(col - edge) % 3];
+}
 
-  if (colIdx === 0) return 0; // H1
+export function getOwner(
+  mode: BandMode,
+  col: number,
+  total: number,
+  edge = DEFAULT_EDGE,
+): number {
+  return mode === "krokbragd" ? getKrokbragdOwner(col, total, edge) : col % 2;
+}
 
-  // Left border: columns 1-4 cycle U2 H1 U2 H1
-  if (colIdx < borderEnd) {
-    return colIdx % 2 === 1 ? 1 : 0; // odd=U2, even=H1
-  }
+/** Edge threads of row U2 must rise in shed 3 as well as shed 2. */
+export function isDoubleShedEdge(
+  mode: BandMode,
+  col: number,
+  total: number,
+  edge = DEFAULT_EDGE,
+): boolean {
+  if (mode !== "krokbragd" || getKrokbragdOwner(col, total, edge) !== 1)
+    return false;
+  return col < edge || col >= total - (edge - 1);
+}
 
-  // Right border: last 4 columns cycle U2 H1 U2 H1
-  if (colIdx >= tailStart) {
-    const offset = colIdx - tailStart;
-    return offset % 2 === 0 ? 1 : 0; // 0=U2, 1=H1, 2=U2, 3=H1
-  }
+export function getDefaultRows(
+  mode: BandMode,
+  edge = DEFAULT_EDGE,
+): PatternRow[] {
+  const width =
+    mode === "krokbragd"
+      ? Math.max(krokbragdMinWarps(edge), 2 * edge + 14)
+      : 21;
+  return ROW_LABELS[mode].map((label) => ({
+    label,
+    colors: Array(width).fill(null),
+  }));
+}
 
-  // Middle section: cycles U3 U2 H1 U3 U2 H1...
-  const middleOffset = colIdx - borderEnd;
-  const cycle = middleOffset % 3;
-  return cycle === 0 ? 2 : cycle === 1 ? 1 : 0; // U3, U2, H1
+export function blankDoc(mode: BandMode = "basic"): BandDoc {
+  return {
+    mode,
+    title: "",
+    creator: "",
+    source: "",
+    rows: getDefaultRows(mode),
+    repeaters: [],
+    useMirror: false,
+    edge: DEFAULT_EDGE,
+    weft: null,
+    lengthwise: null,
+    picture: false,
+  };
 }

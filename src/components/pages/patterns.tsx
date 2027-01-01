@@ -1,326 +1,306 @@
 import { GitHubLogoIcon } from "@radix-ui/react-icons";
-import { HeartIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
-import { presetPatterns } from "@/assets/presets/presets";
+import { FileText, HeartIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigationType, useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
+import { CATEGORIES, presetPatterns } from "@/assets/presets";
+import { BandCardImage } from "@/components/band-card-image";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
+import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { usePageMeta } from "@/hooks/useCanonical";
-import { getKrokbragdOwner } from "@/lib/defaults";
-import { groupNonOverlappingRepeaters, repeat } from "@/lib/inkle";
+import { announce } from "@/lib/announce";
+import { presetToDoc, slugify } from "@/lib/document";
+import { buildSurface, type Surface } from "@/lib/geometry";
+import { colorFamilies, findsWords } from "@/lib/inkle";
+import { buildWeave, summarize } from "@/lib/weave";
+import type { PresetPattern } from "@/types/inkle";
 
-const W = 10;
-const H = 2.5 * W;
-
-// Krokbragd weave row cycle: 1-2-1-3
-function getWeaveRow(visualRow: number): number {
-  const cycle = visualRow % 4;
-  if (cycle === 0 || cycle === 2) return 0;
-  if (cycle === 1) return 1;
-  return 2;
-}
-
-function hexPoints(cx: number, cy: number): string {
-  return [
-    [cx + W / 2, cy],
-    [cx + W, cy + H / 4],
-    [cx + W, cy + (3 * H) / 4],
-    [cx + W / 2, cy + H],
-    [cx, cy + (3 * H) / 4],
-    [cx, cy + H / 4],
-  ]
-    .map(([x, y]) => `${x},${y}`)
-    .join(" ");
-}
-
-function buildBasicTile(data: { colors: ({ hex: string } | null)[] }[]): {
-  cells: JSX.Element[];
-  tileHeight: number;
-  bandWidth: number;
-} {
-  const tileRows = data.length;
-  const hexPerRow = data[0].colors.length;
-  const tileHeight = (tileRows * H * 3) / 4;
-  const bandWidth = ((hexPerRow + 1) / 2) * W;
-  const cells: JSX.Element[] = [];
-
-  for (let rowIdx = 0; rowIdx < tileRows; rowIdx++) {
-    const row = data[rowIdx];
-    for (let colIdx = 0; colIdx < row.colors.length; colIdx++) {
-      const color = row.colors[colIdx];
-      if (!color) continue;
-      const cx = (colIdx / 2) * W;
-      const cy = (rowIdx * H * 3) / 4;
-      cells.push(
-        <polygon
-          key={`${rowIdx}-${colIdx}`}
-          points={hexPoints(cx, cy)}
-          fill={color.hex}
-          stroke="rgba(0,0,0,0.08)"
-          strokeWidth={W * 0.4}
-          paintOrder="stroke fill"
-        />,
-      );
-    }
+async function downloadPdf(preset: PresetPattern) {
+  try {
+    const { exportPdf } = await import("@/lib/pdf-export");
+    await exportPdf(presetToDoc(preset));
+    toast.success(`${preset.name} saved as a PDF`);
+  } catch (error) {
+    toast.error(`Could not make the PDF: ${(error as Error).message}`);
   }
-  return { cells, tileHeight, bandWidth };
 }
 
-function buildKrokbragdTile(data: { colors: ({ hex: string } | null)[] }[]): {
-  cells: JSX.Element[];
-  tileHeight: number;
-  bandWidth: number;
-} {
-  const WEAVE_ROWS = 4;
-  const totalCols = data[0].colors.length;
-  const tileHeight = (WEAVE_ROWS * H * 3) / 4;
-
-  // Precompute H1 cell positions
-  const h1Before: number[] = new Array(totalCols);
-  let h1Count = 0;
-  for (let i = 0; i < totalCols; i++) {
-    h1Before[i] = h1Count;
-    if (getKrokbragdOwner(i, totalCols) === 0) h1Count++;
-  }
-
-  const contentLeft = -W / 2;
-  const contentRight = h1Count * W;
-  const bandWidth = contentRight - contentLeft + W;
-
-  const cells: JSX.Element[] = [];
-  for (let vRow = 0; vRow < WEAVE_ROWS; vRow++) {
-    const dataRowIdx = getWeaveRow(vRow);
-    const row = data[dataRowIdx];
-
-    for (let colIdx = 0; colIdx < row.colors.length; colIdx++) {
-      let color = row.colors[colIdx];
-      if (dataRowIdx === 2 && color === null) {
-        const isLeftBorder = colIdx === 1 || colIdx === 3;
-        const isRightBorder =
-          colIdx === totalCols - 4 || colIdx === totalCols - 2;
-        if (isLeftBorder || isRightBorder) {
-          color = data[1].colors[colIdx];
-        }
-      }
-      if (color === null) continue;
-
-      const n = h1Before[colIdx];
-      const cx = (vRow % 2 === 1 ? n * W - W / 2 : n * W) - contentLeft;
-      const cy = (vRow * H * 3) / 4;
-
-      cells.push(
-        <polygon
-          key={`${vRow}-${colIdx}`}
-          points={hexPoints(cx, cy)}
-          fill={color.hex}
-          stroke="rgba(0,0,0,0.08)"
-          strokeWidth={W * 0.4}
-          paintOrder="stroke fill"
-        />,
-      );
-    }
-  }
-  return { cells, tileHeight, bandWidth };
+function Credit({ text, title }: { text: string; title?: string }) {
+  if (!title) return text;
+  const [before, after] = text.split(title);
+  return (
+    <>
+      {before}
+      <cite>{title}</cite>
+      {after}
+    </>
+  );
 }
+
+/** So that Back returns to the card you came from. */
+let lastOpened = "";
+
+type Band = {
+  preset: PresetPattern;
+  surface: Surface;
+  summary: ReturnType<typeof summarize>;
+};
 
 function PatternCard({
-  preset,
-  horizontal,
+  band: { preset, surface, summary },
+  widest,
 }: {
-  preset: (typeof presetPatterns)[number];
-  horizontal: boolean;
+  band: Band;
+  widest: number;
 }) {
-  const repeaterGroups = useMemo(
-    () => groupNonOverlappingRepeaters(preset.repeaters),
-    [preset.repeaters],
-  );
-
-  const data = useMemo(
-    () =>
-      preset.band.map((b) => ({
-        ...b,
-        colors: repeat(b.colors, repeaterGroups),
-      })),
-    [preset.band, repeaterGroups],
-  );
-
-  const isKrokbragd = preset.mode === "krokbragd";
-
-  const { cells, tileHeight, bandWidth } = useMemo(
-    () => (isKrokbragd ? buildKrokbragdTile(data) : buildBasicTile(data)),
-    [data, isKrokbragd],
-  );
-
-  const verticalReps = isKrokbragd ? 3 : 4;
-  const horizontalReps = isKrokbragd ? 12 : 16;
-  const reps = horizontal ? horizontalReps : verticalReps;
-  const totalHeight = reps * tileHeight;
-
-  // When horizontal, swap viewBox dimensions and rotate content
-  const pad = horizontal ? bandWidth * 0.3 : 0;
-  const vbW = horizontal ? totalHeight : bandWidth;
-  const vbH = horizontal ? bandWidth + 2 * pad : totalHeight;
-
+  const link = `/?pattern=${slugify(preset.name)}`;
   return (
-    <div className="rounded-lg border bg-white overflow-hidden transition-shadow duration-200 hover:shadow-[0_0_8px_rgba(0,0,0,0.12)]">
-      <div
-        className={`${horizontal ? "h-24" : "h-32"} flex items-center justify-center overflow-hidden relative`}
+    <article
+      onClickCapture={() => {
+        lastOpened = slugify(preset.name);
+      }}
+      className="flex flex-col [contain-intrinsic-size:auto_260px] [content-visibility:auto]"
+    >
+      <Link
+        to={link}
+        tabIndex={-1}
+        aria-hidden
+        className="block h-36 overflow-hidden rounded-md bg-[url(/light-wood.jpg)]"
       >
-        <div
-          className="absolute inset-0 opacity-50"
-          style={{
-            backgroundImage: "url(/light-wood.jpg)",
-            backgroundRepeat: "repeat",
-          }}
+        <BandCardImage
+          surface={surface}
+          widest={widest}
+          label={`${preset.name} woven band`}
         />
-        <svg
-          className={`${horizontal ? "" : "max-w-[200px]"} relative`}
-          width="100%"
-          height="100%"
-          viewBox={`0 0 ${vbW} ${vbH}`}
-          preserveAspectRatio="xMidYMid meet"
+      </Link>
+      <h3 className="mt-3 font-semibold">
+        <Link
+          to={link}
+          id={`card-${slugify(preset.name)}`}
+          className="hover:underline"
         >
-          <defs>
-            <g id={`tile-${preset.name}`}>{cells}</g>
-          </defs>
-          <g
-            transform={
-              horizontal
-                ? `translate(${totalHeight}, ${pad}) rotate(90)`
-                : undefined
-            }
+          {preset.name}
+        </Link>
+      </h3>
+      <p className="text-sm text-muted-foreground tabular-nums">
+        {summary.total} threads, {summary.colors.length}{" "}
+        {summary.colors.length === 1 ? "color" : "colors"}
+      </p>
+      {preset.description && (
+        <p className="mt-1 text-sm">{preset.description}</p>
+      )}
+      {preset.credit && (
+        <p className="mt-1 text-sm text-muted-foreground">
+          <Credit text={preset.credit} title={preset.creditTitle} />.{"\u00a0"}
+          <a
+            className="underline underline-offset-2"
+            href={preset.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
           >
-            {Array.from({ length: reps }, (_, i) => (
-              <use
-                key={`rep-${i}`}
-                href={`#tile-${preset.name}`}
-                transform={`translate(0, ${i * tileHeight})`}
-              />
-            ))}
-          </g>
-        </svg>
+            Source
+          </a>
+        </p>
+      )}
+      <div className="mt-auto flex gap-2 pt-3">
+        <Button asChild size="sm">
+          <Link to={link} aria-label={`Open ${preset.name} in the designer`}>
+            Open
+          </Link>
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          aria-label={`Download ${preset.name} as a PDF`}
+          onClick={() => downloadPdf(preset)}
+        >
+          <FileText /> PDF
+        </Button>
       </div>
-      <div className="px-4 py-3">
-        <div className="font-medium text-sm">{preset.name}</div>
-        <div className="text-xs text-muted-foreground mt-0.5">
-          {isKrokbragd ? "Krokbragd" : "Standard"} &middot;{" "}
-          {preset.band[0].colors.filter((c) => c !== null).length} warps
-        </div>
-      </div>
-    </div>
+    </article>
   );
 }
 
 export default function PatternsPage() {
   usePageMeta({
     title: "Inkle Loom Patterns - Free Weaving Pattern Gallery",
-    description:
-      "Browse free inkle loom weaving patterns including standard and krokbragd designs. Preview patterns with live hex simulations and load them into the designer.",
+    description: `Browse ${presetPatterns.length} free inkle loom patterns, from simple stripes to krokbragd. Open any pattern in the designer to change its colors, or print it as a PDF.`,
   });
-  const [horizontal, setHorizontal] = useState(true);
-
-  // Structured data for SEO
+  // In the address, so Back returns to the same bands
+  const [params, setParams] = useSearchParams();
+  const category =
+    CATEGORIES.find((c) => c.id === params.get("show"))?.id ?? "all";
+  const search = params.get("find") ?? "";
+  const filter = (show: string, find: string) =>
+    setParams(
+      { ...(show !== "all" && { show }), ...(find && { find }) },
+      { replace: true, preventScrollReset: true },
+    );
+  // Kept here too, since the address follows a moment behind fast typing
+  const [typed, setTyped] = useState(search);
+  const choose = (show: string) => {
+    if (show === category && !search) return;
+    setTyped("");
+    filter(show, "");
+    window.scrollTo(0, 0);
+  };
+  const heading = useRef<HTMLHeadingElement>(null);
+  const returning = useNavigationType() === "POP";
+  const [first] = useState(returning);
   useEffect(() => {
-    const items = presetPatterns.map((p, i) => ({
-      "@type": "ListItem",
-      position: i + 1,
-      name: `${p.mode === "krokbragd" ? "Krokbragd" : "Standard"}: ${p.name}`,
-      url: "https://inkle.band/patterns",
-    }));
+    const card = first && document.getElementById(`card-${lastOpened}`);
+    if (card) card.focus({ preventScroll: true });
+    else if (!first) heading.current?.focus({ preventScroll: true });
+  }, [first]);
+  // Cards share a thread size, so bands compare as they would on a table
+  const { bands, widest } = useMemo(() => {
+    const bands = presetPatterns.map((preset): Band => {
+      const doc = presetToDoc(preset);
+      return {
+        preset,
+        surface: buildSurface(buildWeave(doc)),
+        summary: summarize(doc),
+      };
+    });
+    return { bands, widest: Math.max(...bands.map((b) => b.surface.width)) };
+  }, []);
+
+  const found = bands.filter(({ preset, summary }) =>
+    search.trim()
+      ? findsWords(search, [
+          preset.name,
+          preset.description ?? "",
+          preset.credit ?? "",
+          CATEGORIES.find((c) => c.id === preset.category)?.label ?? "",
+          ...summary.colors.flatMap(({ color }) => [
+            color.name,
+            ...colorFamilies(color.hex),
+          ]),
+        ])
+      : category === "all" || preset.category === category,
+  );
+
+  const count = found.length;
+  const [shownBefore] = useState({ count });
+  useEffect(() => {
+    if (shownBefore.count !== count)
+      announce(`${count} ${count === 1 ? "pattern" : "patterns"}`);
+    shownBefore.count = count;
+  }, [count, shownBefore]);
+
+  useEffect(() => {
     const script = document.createElement("script");
     script.type = "application/ld+json";
-    script.id = "patterns-structured-data";
     script.textContent = JSON.stringify({
       "@context": "https://schema.org",
       "@type": "ItemList",
       name: "Inkle Loom Weaving Patterns",
-      description:
-        "A collection of free inkle loom weaving patterns including standard and krokbragd designs.",
       numberOfItems: presetPatterns.length,
-      itemListElement: items,
+      itemListElement: presetPatterns.map((p, i) => ({
+        "@type": "ListItem",
+        position: i + 1,
+        name: p.name,
+        url: `https://inkle.band/?pattern=${slugify(p.name)}`,
+      })),
     });
     document.head.appendChild(script);
-    return () => {
-      script.remove();
-    };
+    return () => script.remove();
   }, []);
 
-  const standardPatterns = presetPatterns.filter(
-    (p) => !p.mode || p.mode === "basic",
-  );
-  const krokbragdPatterns = presetPatterns.filter(
-    (p) => p.mode === "krokbragd",
-  );
-
   return (
-    <div className="min-h-screen flex flex-col bg-background">
-      <div className="px-6 md:px-12 lg:px-20 pt-8 pb-4">
+    <div className="mx-auto min-h-screen max-w-7xl px-5 md:px-10">
+      <header className="pt-6 pb-6">
         <Link
           to="/"
-          className="text-sm text-muted-foreground hover:text-foreground transition-colors"
+          className="inline-block py-2 text-sm text-muted-foreground underline-offset-2 hover:underline"
         >
-          &larr; Back to designer
+          Back to the designer
         </Link>
-      </div>
-
-      <div className="px-6 md:px-12 lg:px-20 pb-8 flex items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight mb-2 text-foreground font-display">
-            Inkle Loom Patterns
-          </h1>
-          <p className="text-muted-foreground text-base leading-relaxed max-w-2xl">
-            Browse inkle loom patterns for inspiration. Open the designer on
-            desktop to load any of these templates and customize them with your
-            own colors.
-          </p>
-        </div>
-        <div className="flex items-center gap-2 flex-shrink-0">
-          <Label
-            htmlFor="horizontal-toggle"
-            className="text-sm text-muted-foreground"
+        <h1
+          ref={heading}
+          tabIndex={-1}
+          className="mt-4 mb-2 text-4xl outline-none md:text-5xl"
+        >
+          Inkle loom patterns
+        </h1>
+        <p className="max-w-prose text-muted-foreground">
+          {presetPatterns.length} bands to weave as they are or make your own.
+          Open one to change its colors, or print the draft.
+        </p>
+      </header>
+      <div className="sticky top-0 z-10 -mx-5 flex items-center gap-3 border-b bg-background/95 max-md:flex-wrap max-md:gap-2 px-5 py-3 md:-mx-10 md:px-10">
+        <Input
+          type="search"
+          aria-label="Search patterns"
+          placeholder="Search names and colors"
+          className="w-56 shrink-0 max-md:order-3 max-md:w-full"
+          value={typed}
+          onChange={(e) => {
+            setTyped(e.target.value);
+            filter("all", e.target.value);
+          }}
+        />
+        <div className="min-w-0 overflow-x-auto max-md:order-1 max-md:w-full">
+          <ToggleGroup
+            type="single"
+            size="sm"
+            spacing={1}
+            value={category}
+            aria-label="Show patterns"
+            // Pressing the one that is already on clears a search
+            onValueChange={(v) => choose(v || category)}
           >
-            Horizontal
-          </Label>
-          <Switch
-            id="horizontal-toggle"
-            checked={horizontal}
-            onCheckedChange={setHorizontal}
-          />
+            <ToggleGroupItem
+              value="all"
+              onFocus={() => category !== "all" && choose("all")}
+            >
+              All
+            </ToggleGroupItem>
+            {CATEGORIES.map((c) => (
+              <ToggleGroupItem
+                key={c.id}
+                value={c.id}
+                onFocus={() => category !== c.id && choose(c.id)}
+              >
+                {c.label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
         </div>
       </div>
-
-      <div className="px-6 md:px-12 lg:px-20 pb-8">
-        <h2 className="text-lg font-semibold mb-4 text-foreground font-display">
-          Standard Patterns
-        </h2>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-          {standardPatterns.map((preset) => (
-            <PatternCard
-              key={preset.name}
-              preset={preset}
-              horizontal={horizontal}
-            />
-          ))}
-        </div>
-      </div>
-
-      <div className="px-6 md:px-12 lg:px-20 pb-12">
-        <h2 className="text-lg font-semibold mb-4 text-foreground font-display">
-          Krokbragd Patterns
-        </h2>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-          {krokbragdPatterns.map((preset) => (
-            <PatternCard
-              key={preset.name}
-              preset={preset}
-              horizontal={horizontal}
-            />
-          ))}
-        </div>
-      </div>
-
-      <div className="mt-auto px-6 py-6 border-t flex justify-center gap-2">
+      <main className="pb-16">
+        {found.length === 0 && (
+          <div className="py-16 text-center">
+            <p className="mb-4">No pattern matches “{search}”.</p>
+            <Button variant="outline" onClick={() => choose("all")}>
+              Show all patterns
+            </Button>
+          </div>
+        )}
+        {CATEGORIES.map((c) => {
+          const members = found.filter((b) => b.preset.category === c.id);
+          if (!members.length) return null;
+          return (
+            <section key={c.id} className="pt-10">
+              <h2 className="text-2xl">{c.label}</h2>
+              {c.about && (
+                <p className="mt-1 text-muted-foreground">{c.about}</p>
+              )}
+              <div className="mt-4 grid gap-x-6 gap-y-9 sm:grid-cols-2 lg:grid-cols-3">
+                {members.map((band) => (
+                  <PatternCard
+                    key={band.preset.name}
+                    band={band}
+                    widest={widest}
+                  />
+                ))}
+              </div>
+            </section>
+          );
+        })}
+      </main>
+      <footer className="flex justify-center gap-2 border-t py-6">
         <Button
           asChild
           variant="ghost"
@@ -332,8 +312,7 @@ export default function PatternsPage() {
             target="_blank"
             rel="noopener noreferrer"
           >
-            <GitHubLogoIcon className="h-4 w-4" />
-            Source code
+            <GitHubLogoIcon /> Source code
           </a>
         </Button>
         <Button
@@ -347,11 +326,10 @@ export default function PatternsPage() {
             target="_blank"
             rel="noopener noreferrer"
           >
-            <HeartIcon className="h-4 w-4" />
-            Support
+            <HeartIcon /> Support
           </a>
         </Button>
-      </div>
+      </footer>
     </div>
   );
 }

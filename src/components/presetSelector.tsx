@@ -1,4 +1,4 @@
-import { presetPatterns } from "@/assets/presets/presets";
+import { presetPatterns } from "@/assets/presets";
 import {
   Select,
   SelectContent,

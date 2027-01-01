@@ -1,6 +1,6 @@
 # Inkle Pattern Designer
 
-A Typescript/React app to help design bands that can be weaved on an inkle loom.
+A TypeScript/React app to help design bands that can be woven on an inkle loom.
 
 ## Dev
 

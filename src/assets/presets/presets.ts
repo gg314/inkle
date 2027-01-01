@@ -45,9 +45,10 @@ export const ALL_COLORS: Color[] = [
   { name: "French Rose", hex: "#F64A8A", owned: false },
 ];
 
-export const presetPatterns: PresetPattern[] = [
+export const originalPatterns: PresetPattern[] = [
   {
     name: "Dots and Squares",
+    category: "dots",
     band: [
       {
         label: "H",
@@ -92,6 +93,7 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Offset Bars",
+    category: "bars",
     band: [
       {
         label: "H",
@@ -139,6 +141,7 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "False Checks with 2",
+    category: "checks",
     band: [
       {
         label: "H",
@@ -177,6 +180,7 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "True Checks with 3",
+    category: "checks",
     band: [
       {
         label: "H",
@@ -220,6 +224,7 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Triple Stripes",
+    category: "stripes",
     band: [
       {
         label: "H",
@@ -266,6 +271,7 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Triple Stripes in Opposition",
+    category: "stripes",
     band: [
       {
         label: "H",
@@ -312,6 +318,7 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Adjacent Flowers",
+    category: "chains",
     band: [
       {
         label: "H",
@@ -386,6 +393,7 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Basic Strap",
+    category: "stripes",
     band: [
       {
         label: "H",
@@ -516,6 +524,7 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Ashford Shoe Laces",
+    category: "chains",
     band: [
       {
         label: "H",
@@ -558,6 +567,8 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Flower Border",
+    picture: true,
+    category: "krokbragd",
     mode: "krokbragd",
     band: [
       {
@@ -661,6 +672,7 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Traditional",
+    category: "krokbragd",
     mode: "krokbragd",
     band: [
       {
@@ -872,6 +884,8 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Simple Sheep",
+    picture: true,
+    category: "krokbragd",
     mode: "krokbragd",
     band: [
       {
@@ -1137,6 +1151,7 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Circles and Ovals",
+    category: "krokbragd",
     mode: "krokbragd",
     band: [
       {
@@ -1289,6 +1304,9 @@ export const presetPatterns: PresetPattern[] = [
   },
   {
     name: "Show Your Stripes: 1960-",
+    category: "stripes",
+    credit: "After the warming stripes by Ed Hawkins, University of Reading",
+    sourceUrl: "https://showyourstripes.info/",
     band: [
       {
         label: "H",

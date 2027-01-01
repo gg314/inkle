@@ -16,9 +16,11 @@ function setMeta(name: string, content: string, attr = "name") {
 export function usePageMeta({
   title,
   description,
+  noindex = false,
 }: {
   title: string;
   description: string;
+  noindex?: boolean;
 }) {
   const { pathname } = useLocation();
 
@@ -34,6 +36,7 @@ export function usePageMeta({
     }
     link.href = url;
 
+    setMeta("robots", noindex ? "noindex" : "index, follow");
     setMeta("description", description);
     setMeta("og:title", title, "property");
     setMeta("og:description", description, "property");
@@ -41,5 +44,5 @@ export function usePageMeta({
     setMeta("twitter:title", title);
     setMeta("twitter:description", description);
     setMeta("twitter:url", url);
-  }, [pathname, title, description]);
+  }, [pathname, title, description, noindex]);
 }

@@ -8,100 +8,6 @@ export const mirrorData = (bandConfig: PatternRow[]) => {
   });
 };
 
-function expandRepeaterIndices(
-  repeater: Repeater,
-  previousRepeaters: Repeater[],
-): Repeater {
-  let totalShiftStart = 0;
-  let totalShiftStop = 0;
-
-  const end = repeater.start + repeater.length;
-
-  for (const prevRepeater of previousRepeaters) {
-    const lengthAdded = prevRepeater.length * prevRepeater.count;
-    const prevEnd = prevRepeater.start + prevRepeater.length;
-
-    if (prevEnd < repeater.start) {
-      // The previous repeater is entirely before the start of the current repeater
-      totalShiftStart += lengthAdded;
-    }
-
-    if (prevEnd < end) {
-      // The previous repeater is entirely before the end of the current repeater
-      totalShiftStop += lengthAdded;
-    }
-  }
-
-  return {
-    ...repeater,
-    start: repeater.start + totalShiftStart,
-    length: repeater.length + totalShiftStop - totalShiftStart,
-  };
-}
-
-function expandRepeaterGroups(repeaterGroups: Repeater[][]): Repeater[][] {
-  const adjustedRepeaterGroups: Repeater[][] = [];
-  const previousRepeaters: Repeater[] = [];
-
-  for (const currentGroup of repeaterGroups) {
-    // Adjust the current group's repeaters based on previous repeaters
-    const adjustedGroup = currentGroup.map((repeater) =>
-      expandRepeaterIndices(repeater, previousRepeaters),
-    );
-
-    // Add the adjusted group to the result
-    adjustedRepeaterGroups.push(adjustedGroup);
-
-    // Update the list of previous repeaters
-    previousRepeaters.push(...adjustedGroup);
-  }
-
-  return adjustedRepeaterGroups;
-}
-export function expandData(
-  rows: PatternRow[],
-  repeaterGroups: Repeater[][],
-): PatternRow[] {
-  // Adjust the repeater groups
-  const adjustedRepeaterGroups = expandRepeaterGroups(repeaterGroups);
-
-  // Deep copy the rows to avoid mutating the original data
-  const expandedRows = rows.map((row) => ({ ...row, colors: [...row.colors] }));
-
-  // Iterate over each adjusted repeater group
-  for (const repeaterGroup of adjustedRepeaterGroups) {
-    // Sort repeaters within the group from highest to lowest start
-    const sortedRepeaters = repeaterGroup
-      .slice()
-      .sort((a, b) => b.start - a.start);
-
-    // Process each row
-    for (const row of expandedRows) {
-      const colors = row.colors;
-
-      // Process each repeater in the group from right to left
-      for (const repeater of sortedRepeaters) {
-        const { count, start, length } = repeater;
-        const end = start + length;
-
-        // Extract the section to be repeated
-        const section = colors.slice(start, end + 1);
-
-        // Create the repeated sections
-        const copies: (Color | null)[] = [];
-        for (let i = 0; i < count - 1; i++) {
-          copies.push(...section);
-        }
-
-        // Insert the copies after the end
-        colors.splice(end + 1, 0, ...copies);
-      }
-    }
-  }
-
-  return expandedRows;
-}
-
 export function repeat<T>(
   colors: T[],
   repeaterGroups: { count: number; start: number; length: number }[][],
@@ -122,23 +28,24 @@ export function repeat<T>(
         ...currentColors.slice(indices[lastEnd], indices[repeater.start]),
       );
       for (let i = lastEnd; i < end; i++) {
-        newIndices.push(indicesToSkip + i);
+        newIndices.push(indicesToSkip + indices[i]);
       }
       for (let c = 0; c < repeater.count; c++) {
         newColors.push(
           ...currentColors.slice(indices[repeater.start], indices[end]),
         );
       }
-      indicesToSkip += (repeater.count - 1) * repeater.length;
+      // Measured after expansion: inner repeaters may have grown this section
+      indicesToSkip +=
+        (repeater.count - 1) * (indices[end] - indices[repeater.start]);
       lastEnd = end;
     }
     newColors.push(
       ...currentColors.slice(indices[lastEnd], currentColors.length),
     );
     for (let i = lastEnd; i < indices.length; i++) {
-      newIndices.push(indicesToSkip + i);
+      newIndices.push(indicesToSkip + indices[i]);
     }
-    newIndices.push(newColors.length);
     currentColors = newColors;
     indices = newIndices;
   }
@@ -182,6 +89,38 @@ function hexToHSL(hex: string): { h: number; s: number; l: number } {
   return { h: h * 360, s: s * 100, l: l * 100 };
 }
 
+/** Everyday names a color answers to, so searching "yellow" finds Goldenrod. */
+export function colorFamilies(hex: string): string[] {
+  const { h, s, l } = hexToHSL(hex);
+  const found: string[] = [];
+  if (l > 88 || (l > 78 && s < 45)) found.push("white", "cream", "light");
+  if (l < 14) found.push("black", "dark");
+  if (s < 14 && l >= 14 && l < 90) found.push("gray", "grey");
+  const pale = l > 78 && s < 45;
+  if (s >= 12 && l >= 8 && l <= 94 && !pale) {
+    if (h < 14 || h >= 342) found.push(l > 65 ? "pink" : "red");
+    if (h >= 300 && h < 350) found.push("pink");
+    if (h >= 12 && h < 42 && l > 45) found.push("orange");
+    if (h >= 38 && h < 68 && l > 40) found.push("yellow", "gold");
+    if (h >= 68 && h < 170) found.push("green");
+    if (h >= 150 && h < 200) found.push("teal", "turquoise");
+    if (h >= 170 && h < 255) found.push("blue");
+    if (h >= 250 && h < 325) found.push("purple", "violet");
+    if (h >= 8 && h < 50 && (l < 45 || s < 45)) found.push("brown", "tan");
+    if (l < 25) found.push("dark");
+  }
+  return found;
+}
+
+/** Whether every word typed starts one of these words: "red" is not "Shredded". */
+export function findsWords(search: string, text: string[]): boolean {
+  const words = text.flatMap((t) => t.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+  return search
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .every((part) => words.some((w) => w.startsWith(part)));
+}
+
 export function sortColors(colors: Color[]): Color[] {
   return [...colors].sort((a, b) => {
     const hslA = hexToHSL(a.hex);
@@ -205,10 +144,6 @@ export function sortColors(colors: Color[]): Color[] {
     // Compare by saturation
     return hslA.s - hslB.s;
   });
-}
-
-export function repeaterLength(repeater: Repeater): number {
-  return repeater.length;
 }
 
 /**
