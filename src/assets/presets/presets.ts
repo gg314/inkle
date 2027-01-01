@@ -524,6 +524,9 @@ export const originalPatterns: PresetPattern[] = [
   },
   {
     name: "Ashford Shoe Laces",
+    credit: "Ashford, Weave Your Own Custom Shoe Laces",
+    creditTitle: "Weave Your Own Custom Shoe Laces",
+    sourceUrl: "https://www.ashford.co.nz/weave-your-own-custom-shoe-laces/",
     category: "chains",
     band: [
       {
@@ -884,6 +887,11 @@ export const originalPatterns: PresetPattern[] = [
   },
   {
     name: "Simple Sheep",
+    description:
+      "Black-faced sheep in a green field, with hills and sky behind.",
+    credit: "From Sheepscape by Joan Sheridan, Ashford, 2024",
+    creditTitle: "Sheepscape",
+    sourceUrl: "https://www.ashford.co.nz/inkling-around-turned-krokbragd/",
     picture: true,
     category: "krokbragd",
     mode: "krokbragd",

@@ -1,11 +1,11 @@
 import {
   ChevronDown,
+  Dices,
   FilePlus,
   FolderOpen,
   LayoutGrid,
   Play,
   Redo2,
-  Sparkles,
   Type,
   Undo2,
   X,
@@ -176,10 +176,14 @@ export default function App() {
   const shownWeave = useDeferredValue(weave);
   const summary = useMemo(() => summarize(doc), [doc]);
 
+  // The sample band a first visit shows is not theirs, so it names nothing
+  const [sample] = useState(() =>
+    linked || readStore("doc") !== null ? null : doc,
+  );
   usePageMeta({
     title: onLoom
       ? `${doc.title.trim() || "Your Band"} on the Loom - Inkle Loom Pattern Designer`
-      : doc.title.trim()
+      : doc.title.trim() && doc !== sample
         ? `${doc.title} - Inkle Loom Pattern Designer`
         : "Inkle Loom Pattern Designer",
     description: DESCRIPTION,
@@ -559,7 +563,7 @@ export default function App() {
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuItem onSelect={surprise}>
-                  <Sparkles /> Surprise me
+                  <Dices /> Surprise me
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => fileInput.current?.click()}>

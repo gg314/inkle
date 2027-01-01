@@ -1091,7 +1091,7 @@ export class Loom {
             );
           }
         } else {
-          // A small turn around the edge from the row before
+          // Pulled snug, the yarn hugs the edge thread as it turns back
           const was = this.exitAt(p - 1, t, halfAt(home - script.row));
           const turn = ease(part(u, BEAT[1], PASS[0] + 0.2));
           const next = was + script.row * turn;
@@ -1100,7 +1100,7 @@ export class Loom {
             const m = mix(was, next, (1 - Math.cos(a)) / 2);
             put(
               m,
-              center + from * (edge + Math.sin(a) * turn * script.row * 0.5),
+              center + from * (edge + Math.sin(a) * turn * this.yarn * 0.5),
             );
           }
           start = spot(next, center + from * edge);
