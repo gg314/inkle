@@ -1,4 +1,4 @@
-/** Shown on the landing page and published as structured data. */
+/** Shown on the About page and published as structured data. */
 export const FAQ = [
   {
     question: "What is an inkle loom?",

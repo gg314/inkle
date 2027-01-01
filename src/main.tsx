@@ -17,6 +17,8 @@ const page = (load: () => Promise<{ default: React.ComponentType }>) =>
   lazy(() => load().catch(() => ({ default: NotLoaded })));
 const PatternsPage = page(() => import("./components/pages/patterns.tsx"));
 
+const AboutPage = page(() => import("./components/pages/about.tsx"));
+
 function NotFound() {
   usePageMeta({
     title: "Page not found - Inkle Loom Pattern Designer",
@@ -59,11 +61,16 @@ createRoot(document.getElementById("root")!).render(
             <Route path="/loom" element={null} />
           </Route>
           <Route path="/patterns" element={<PatternsPage />} />
+          <Route path="/about" element={<AboutPage />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </Suspense>
     </BrowserRouter>
     {/* Low down, where a message never covers the buttons you need next */}
-    <Toaster position="bottom-center" />
+    {/* An open menu turns off clicks elsewhere, but Undo should still work */}
+    <Toaster
+      position="bottom-center"
+      toastOptions={{ className: "pointer-events-auto" }}
+    />
   </StrictMode>,
 );

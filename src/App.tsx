@@ -8,6 +8,7 @@ import {
   Sparkles,
   Type,
   Undo2,
+  X,
 } from "lucide-react";
 import {
   useCallback,
@@ -31,7 +32,6 @@ import { SectionsEditor } from "@/components/designer/sections-editor";
 import { Tour, TourOffer } from "@/components/designer/tour";
 import { LoomView } from "@/components/loom-view";
 import ColorSettings from "@/components/pages/colors";
-import Landing from "@/components/pages/landing";
 import { SplitView } from "@/components/split-view";
 import { Button } from "@/components/ui/button";
 import {
@@ -49,7 +49,6 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { announce } from "@/lib/announce";
 import { blankDoc } from "@/lib/defaults";
 import { parsePattern, serializePattern } from "@/lib/document";
-import { FAQ } from "@/lib/faq";
 import { PICKUP } from "@/lib/features";
 import { letteringDoc } from "@/lib/lettering";
 import { readStore, writeStore } from "@/lib/storage";
@@ -74,73 +73,13 @@ const firstPicked = (doc: BandDoc) =>
       0,
   );
 
-function App() {
-  const small = useMediaQuery("(max-width: 767px)");
-  const [linked] = useState(() =>
-    new URLSearchParams(window.location.search).has("pattern"),
-  );
-  // Phones start with the introduction, unless there is a band to return to
-  const [started, setStarted] = useState(
-    () =>
-      linked ||
-      !small ||
-      window.location.pathname === "/loom" ||
-      readStore("doc") !== null,
-  );
-
-  const [greeted, setGreeted] = useState(false);
-
-  useEffect(() => {
-    if (!small) setStarted(true);
-  }, [small]);
-
-  useEffect(() => {
-    const script = document.createElement("script");
-    script.type = "application/ld+json";
-    script.textContent = JSON.stringify({
-      "@context": "https://schema.org",
-      "@type": "FAQPage",
-      mainEntity: FAQ.map(({ question, answer }) => ({
-        "@type": "Question",
-        name: question,
-        acceptedAnswer: { "@type": "Answer", text: answer },
-      })),
-    });
-    document.head.appendChild(script);
-    return () => script.remove();
-  }, []);
-
-  return !started && small ? (
-    <LandingPage
-      onStart={() => {
-        setStarted(true);
-        setGreeted(true);
-      }}
-    />
-  ) : (
-    <DesignerPage linked={linked} arrived={greeted} />
-  );
-}
-
 const DESCRIPTION =
   "Free online inkle loom pattern generator. Design inkle band weaving patterns with custom colors, templates, and live preview. Beginner friendly, no experience needed.";
 
-function LandingPage({ onStart }: { onStart: () => void }) {
-  usePageMeta({
-    title: "Inkle Loom Pattern Designer",
-    description: DESCRIPTION,
-  });
-  return <Landing onStart={onStart} />;
-}
-
-function DesignerPage({
-  linked,
-  arrived,
-}: {
-  linked: boolean;
-  /** Came here from the introduction. */
-  arrived: boolean;
-}) {
+export default function App() {
+  const [linked] = useState(() =>
+    new URLSearchParams(window.location.search).has("pattern"),
+  );
   const designer = useDesigner();
   const { doc, edit, replace, recent, colors, setColors } = designer;
   const { undo: stepBack, canUndo, canRedo } = designer;
@@ -169,7 +108,7 @@ function DesignerPage({
     if (wasOnLoom.current && !onLoom) document.getElementById("watch")?.focus();
     wasOnLoom.current = onLoom;
   }, [onLoom]);
-  const [firstPage] = useState(arrival === "default" && !arrived);
+  const [firstPage] = useState(arrival === "default");
   // Coming from another page, reading and tabbing start at the top
   useEffect(() => {
     if (!firstPage) heading.current?.focus({ preventScroll: true });
@@ -584,6 +523,11 @@ function DesignerPage({
               <DropdownMenuContent
                 align="end"
                 className="w-64"
+                onInteractOutside={(e) => {
+                  // Undoing a removal shows the band back in its place
+                  const at = e.target as Element | null;
+                  if (at?.closest("[data-sonner-toast]")) e.preventDefault();
+                }}
                 onCloseAutoFocus={(e) => {
                   // The word box takes the focus instead
                   if (toWord.current) e.preventDefault();
@@ -625,35 +569,53 @@ function DesignerPage({
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuLabel>Your recent bands</DropdownMenuLabel>
-                    {recent.map((band, i) => (
-                      <DropdownMenuItem
-                        key={i}
-                        onSelect={() =>
-                          replaceDoc(
-                            () => band,
-                            `Brought back “${band.title || "Band without a name"}”`,
-                          )
-                        }
-                      >
-                        <span
-                          aria-hidden
-                          className="flex size-4 shrink-0 overflow-hidden rounded-sm border border-gray-400"
-                        >
-                          {summarize(band)
-                            .colors.slice(0, 4)
-                            .map(({ color: c }) => (
-                              <span
-                                key={c.name + c.hex}
-                                className="flex-1"
-                                style={{ backgroundColor: c.hex }}
-                              />
-                            ))}
-                        </span>
-                        <span className="truncate">
-                          {band.title || "Band without a name"}
-                        </span>
-                      </DropdownMenuItem>
-                    ))}
+                    {recent.map((band) => {
+                      const title = band.doc.title || "Band without a name";
+                      return (
+                        <div key={band.key} className="flex">
+                          <DropdownMenuItem
+                            className="min-w-0 flex-1"
+                            onSelect={() =>
+                              replaceDoc(
+                                () => band.doc,
+                                `Brought back “${title}”`,
+                              )
+                            }
+                          >
+                            <span
+                              aria-hidden
+                              className="flex size-4 shrink-0 overflow-hidden rounded-sm border border-gray-400"
+                            >
+                              {summarize(band.doc)
+                                .colors.slice(0, 4)
+                                .map(({ color: c }) => (
+                                  <span
+                                    key={c.name + c.hex}
+                                    className="flex-1"
+                                    style={{ backgroundColor: c.hex }}
+                                  />
+                                ))}
+                            </span>
+                            <span className="truncate">{title}</span>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            aria-label={`Remove ${title}`}
+                            title="Remove"
+                            className="pointer-coarse:px-3"
+                            onSelect={(e) => {
+                              // The menu stays open to remove more
+                              e.preventDefault();
+                              const putBack = designer.forget(band);
+                              toast(`Removed “${title}”`, {
+                                action: { label: "Undo", onClick: putBack },
+                              });
+                            }}
+                          >
+                            <X />
+                          </DropdownMenuItem>
+                        </div>
+                      );
+                    })}
                   </>
                 )}
               </DropdownMenuContent>
@@ -710,5 +672,3 @@ function DesignerPage({
     </>
   );
 }
-
-export default App;

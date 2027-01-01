@@ -5,9 +5,11 @@ import {
   FileText,
   Footprints,
   Heart,
+  Info,
   Ruler,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -126,6 +128,11 @@ export function HelpMenu({ onTour }: { onTour: () => void }) {
             <Ruler /> Build an inkle loom
           </DropdownMenuItem>
           <DropdownMenuSeparator />
+          <DropdownMenuItem asChild>
+            <Link to="/about">
+              <Info /> About
+            </Link>
+          </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => external("https://github.com/gg314/inkle")}
           >

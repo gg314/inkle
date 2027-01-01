@@ -89,10 +89,13 @@ function keepRecent(doc: BandDoc) {
   );
 }
 
-const readRecent = (): BandDoc[] =>
+/** A band to bring back, and how it is stored, which tells it from the rest. */
+type Recent = { doc: BandDoc; key: string };
+
+const readRecent = (): Recent[] =>
   storedRecent().flatMap((v) => {
     try {
-      return [parsePattern(v).doc];
+      return [{ doc: parsePattern(v).doc, key: JSON.stringify(v) }];
     } catch {
       return [];
     }
@@ -201,11 +204,30 @@ export function useDesigner() {
     [edit],
   );
 
+  /** Drop a recent band for good. Returns a way to put it back. */
+  const forget = useCallback(({ key }: Recent) => {
+    const list = storedRecent();
+    const at = list.findIndex((v) => JSON.stringify(v) === key);
+    if (at >= 0) writeStore("recent", list.toSpliced(at, 1));
+    setRecent(readRecent());
+    return () => {
+      if (at < 0) return;
+      const now = storedRecent();
+      if (now.some((v) => JSON.stringify(v) === key)) return;
+      writeStore(
+        "recent",
+        now.toSpliced(at, 0, JSON.parse(key)).slice(0, MAX_RECENT),
+      );
+      setRecent(readRecent());
+    };
+  }, []);
+
   return {
     doc,
     edit,
     replace,
     recent,
+    forget,
     undo,
     redo,
     canUndo: state.past.length > 0,

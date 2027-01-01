@@ -1,5 +1,5 @@
 import { GitHubLogoIcon } from "@radix-ui/react-icons";
-import { FileText, HeartIcon } from "lucide-react";
+import { FileText, HeartIcon, Info } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigationType, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -151,7 +151,10 @@ export default function PatternsPage() {
   useEffect(() => {
     const card = first && document.getElementById(`card-${lastOpened}`);
     if (card) card.focus({ preventScroll: true });
-    else if (!first) heading.current?.focus({ preventScroll: true });
+    else if (!first) {
+      window.scrollTo(0, 0);
+      heading.current?.focus({ preventScroll: true });
+    }
   }, [first]);
   // Cards share a thread size, so bands compare as they would on a table
   const { bands, widest } = useMemo(() => {
@@ -301,6 +304,16 @@ export default function PatternsPage() {
         })}
       </main>
       <footer className="flex justify-center gap-2 border-t py-6">
+        <Button
+          asChild
+          variant="ghost"
+          size="sm"
+          className="text-muted-foreground"
+        >
+          <Link to="/about">
+            <Info /> About
+          </Link>
+        </Button>
         <Button
           asChild
           variant="ghost"
